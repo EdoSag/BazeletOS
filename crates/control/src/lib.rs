@@ -1,0 +1,456 @@
+//! Messages between the compositor and the system programs it starts.
+//!
+//! The compositor starts `authd`, the lock screen and the shell, and gives
+//! each one end of a Unix socket pair as its standard input. Which socket a
+//! program holds is what it may do: apps never get one. See
+//! `docs/adr/0006-lock-screen-passcode.md`.
+//!
+//! Messages are short lines of ASCII text. The lock screen sends a
+//! [`Request`], the compositor passes it to `authd`, and `authd`'s [`Reply`]
+//! comes back the same way. The shell can only send [`ShellRequest`]s.
+
+use std::{
+    io::{self, Read, Write},
+    os::{fd::AsFd, unix::net::UnixStream},
+};
+
+use zeroize::{Zeroize, Zeroizing};
+
+/// The longest line any side accepts, newline included. Longer input is a
+/// broken or hostile peer, and the connection is dropped.
+pub const MAX_LINE: usize = 64;
+
+/// The fewest digits a new PIN may have.
+pub const MIN_NEW_PIN: usize = 6;
+
+/// The most digits a PIN may have.
+pub const MAX_PIN: usize = 16;
+
+/// A PIN: only the digits 0 to 9, at most [`MAX_PIN`] of them.
+///
+/// The digits are wiped from memory when the value is dropped. `Debug`
+/// never prints them.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Pin(Zeroizing<String>);
+
+impl Pin {
+    /// An empty PIN, for typing into.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Zeroizing::new(String::with_capacity(MAX_PIN)))
+    }
+
+    /// Reads a PIN. `None` if it is empty, too long, or not all digits.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let valid =
+            !text.is_empty() && text.len() <= MAX_PIN && text.bytes().all(|b| b.is_ascii_digit());
+        valid.then(|| {
+            let mut pin = Self::new();
+            pin.0.push_str(text);
+            pin
+        })
+    }
+
+    /// Adds a digit at the end. Returns `false`, and changes nothing, if the
+    /// PIN is full or `digit` is not 0 to 9.
+    pub fn push(&mut self, digit: u8) -> bool {
+        if digit > 9 || self.0.len() >= MAX_PIN {
+            return false;
+        }
+        self.0.push(char::from(b'0' + digit));
+        true
+    }
+
+    /// Removes the last digit.
+    pub fn pop(&mut self) {
+        // A digit is one byte, so this never splits a character.
+        self.0.pop();
+    }
+
+    /// Removes every digit.
+    pub fn clear(&mut self) {
+        self.0.zeroize();
+    }
+
+    /// How many digits there are.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there are no digits.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The digits as bytes, for hashing.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Pin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Pin({} digits)", self.len())
+    }
+}
+
+/// What the lock screen asks `authd`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// What should the lock screen show?
+    Status,
+    /// Is this the PIN?
+    Attempt(Pin),
+    /// Set the first PIN. Refused once a PIN exists.
+    Setup(Pin),
+}
+
+impl Request {
+    /// The request as one line, newline included.
+    #[must_use]
+    pub fn encode(&self) -> Zeroizing<String> {
+        let mut line = Zeroizing::new(String::with_capacity(MAX_LINE));
+        match self {
+            Self::Status => line.push_str("status"),
+            Self::Attempt(pin) => {
+                line.push_str("attempt ");
+                line.push_str(pin.as_str());
+            }
+            Self::Setup(pin) => {
+                line.push_str("setup ");
+                line.push_str(pin.as_str());
+            }
+        }
+        line.push('\n');
+        line
+    }
+
+    /// Reads a line without its newline. `None` if it is not a request.
+    #[must_use]
+    pub fn decode(line: &str) -> Option<Self> {
+        match line.split_once(' ') {
+            None if line == "status" => Some(Self::Status),
+            Some(("attempt", pin)) => Pin::parse(pin).map(Self::Attempt),
+            Some(("setup", pin)) => Pin::parse(pin).map(Self::Setup),
+            _ => None,
+        }
+    }
+}
+
+/// What `authd` answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    /// No PIN has been set: ask for a new one.
+    NeedsSetup,
+    /// Ask for the PIN.
+    Ready,
+    /// Too many wrong guesses: try again after this many seconds.
+    Wait(u64),
+    /// Wrong PIN. If the number is not zero, wait that many seconds.
+    Wrong(u64),
+    /// The PIN was right (or the first PIN was saved). The compositor will
+    /// accept one unlock.
+    Granted,
+    /// The new PIN has fewer than [`MIN_NEW_PIN`] digits.
+    TooShort,
+    /// The stored credential cannot be read. The session stays locked.
+    Damaged,
+    /// Something failed on the way, such as saving a file. Nothing was
+    /// checked; try again.
+    Failed,
+}
+
+impl Reply {
+    /// The reply as one line, newline included.
+    #[must_use]
+    pub fn encode(self) -> String {
+        let mut line = match self {
+            Self::NeedsSetup => "needs-setup".to_owned(),
+            Self::Ready => "ready".to_owned(),
+            Self::Wait(seconds) => format!("wait {seconds}"),
+            Self::Wrong(seconds) => format!("wrong {seconds}"),
+            Self::Granted => "granted".to_owned(),
+            Self::TooShort => "too-short".to_owned(),
+            Self::Damaged => "damaged".to_owned(),
+            Self::Failed => "failed".to_owned(),
+        };
+        line.push('\n');
+        line
+    }
+
+    /// Reads a line without its newline. `None` if it is not a reply.
+    #[must_use]
+    pub fn decode(line: &str) -> Option<Self> {
+        let seconds = |text: &str| text.parse::<u64>().ok();
+        match line.split_once(' ') {
+            Some(("wait", n)) => seconds(n).map(Self::Wait),
+            Some(("wrong", n)) => seconds(n).map(Self::Wrong),
+            Some(_) => None,
+            None => match line {
+                "needs-setup" => Some(Self::NeedsSetup),
+                "ready" => Some(Self::Ready),
+                "granted" => Some(Self::Granted),
+                "too-short" => Some(Self::TooShort),
+                "damaged" => Some(Self::Damaged),
+                "failed" => Some(Self::Failed),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// What the shell may ask the compositor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellRequest {
+    /// Lock the session now.
+    Lock,
+}
+
+impl ShellRequest {
+    /// The request as one line, newline included.
+    #[must_use]
+    pub const fn encode(self) -> &'static str {
+        match self {
+            Self::Lock => "lock\n",
+        }
+    }
+
+    /// Reads a line without its newline.
+    #[must_use]
+    pub fn decode(line: &str) -> Option<Self> {
+        (line == "lock").then_some(Self::Lock)
+    }
+}
+
+/// The peer sent a line longer than [`MAX_LINE`] or not valid UTF-8.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadLine;
+
+/// Collects bytes from a socket and splits them into lines.
+///
+/// The buffer is wiped when it is dropped and after each line, since lines
+/// may hold a PIN.
+#[derive(Default)]
+pub struct Lines {
+    buffer: Zeroizing<Vec<u8>>,
+}
+
+impl Lines {
+    /// An empty buffer.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds bytes that were read.
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.buffer.extend_from_slice(bytes);
+    }
+
+    /// Takes the next whole line, without its newline.
+    ///
+    /// `Ok(None)` means no whole line yet. `Err` means the peer broke the
+    /// rules and should be cut off.
+    pub fn next_line(&mut self) -> Result<Option<Zeroizing<String>>, BadLine> {
+        let Some(end) = self.buffer.iter().position(|&b| b == b'\n') else {
+            return if self.buffer.len() >= MAX_LINE {
+                Err(BadLine)
+            } else {
+                Ok(None)
+            };
+        };
+        if end >= MAX_LINE {
+            return Err(BadLine);
+        }
+        let line = std::str::from_utf8(&self.buffer[..end])
+            .map(|text| Zeroizing::new(text.to_owned()))
+            .map_err(|_| BadLine);
+        let rest = self.buffer[end + 1..].to_vec();
+        self.buffer.zeroize();
+        self.buffer.extend_from_slice(&rest);
+        line.map(Some)
+    }
+
+    /// Reads what is available from a non-blocking socket.
+    ///
+    /// Returns `Ok(false)` when the peer closed the connection.
+    pub fn read_from(&mut self, mut stream: &UnixStream) -> io::Result<bool> {
+        let mut chunk = Zeroizing::new([0u8; MAX_LINE]);
+        loop {
+            match stream.read(&mut chunk[..]) {
+                Ok(0) => return Ok(false),
+                Ok(n) => self.push(&chunk[..n]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+/// Writes one whole line.
+///
+/// Lines are short, far below a socket's buffer, so a non-blocking socket
+/// takes them in one go unless the peer has stopped reading.
+pub fn send(mut stream: &UnixStream, line: &str) -> io::Result<()> {
+    stream.write_all(line.as_bytes())
+}
+
+/// This program's control socket: its standard input, as the compositor set
+/// it up. `None` if standard input is not a socket.
+#[must_use]
+pub fn from_stdin() -> Option<UnixStream> {
+    let fd = io::stdin().as_fd().try_clone_to_owned().ok()?;
+    let stream = UnixStream::from(fd);
+    // A socket has a peer; a terminal or a file does not.
+    stream.peer_addr().ok()?;
+    Some(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pins_hold_only_digits() {
+        assert!(Pin::parse("123456").is_some());
+        assert!(Pin::parse("").is_none());
+        assert!(Pin::parse("12a4").is_none());
+        assert!(Pin::parse("１２３").is_none(), "full-width digits");
+        assert!(Pin::parse(&"1".repeat(MAX_PIN)).is_some());
+        assert!(Pin::parse(&"1".repeat(MAX_PIN + 1)).is_none());
+    }
+
+    #[test]
+    fn typing_a_pin() {
+        let mut pin = Pin::new();
+        assert!(pin.push(4));
+        assert!(pin.push(2));
+        assert!(!pin.push(10));
+        assert_eq!(pin.as_bytes(), b"42");
+        pin.pop();
+        assert_eq!(pin.as_bytes(), b"4");
+        pin.clear();
+        assert!(pin.is_empty());
+        for _ in 0..MAX_PIN {
+            assert!(pin.push(1));
+        }
+        assert!(!pin.push(1));
+    }
+
+    #[test]
+    fn debug_never_shows_the_digits() {
+        let pin = Pin::parse("987654").expect("valid");
+        assert_eq!(format!("{pin:?}"), "Pin(6 digits)");
+        let request = Request::Attempt(pin);
+        assert!(!format!("{request:?}").contains("987654"));
+    }
+
+    #[test]
+    fn requests_round_trip() {
+        let pin = Pin::parse("0123456789").expect("valid");
+        for request in [
+            Request::Status,
+            Request::Attempt(pin.clone()),
+            Request::Setup(pin),
+        ] {
+            let line = request.encode();
+            let line = line.strip_suffix('\n').expect("ends in a newline");
+            assert!(line.len() < MAX_LINE);
+            assert_eq!(Request::decode(line), Some(request));
+        }
+    }
+
+    #[test]
+    fn bad_requests_are_refused() {
+        for line in [
+            "",
+            "status ",
+            "attempt",
+            "attempt ",
+            "attempt 12 34",
+            "setup x",
+            "lock",
+            "granted",
+        ] {
+            assert_eq!(Request::decode(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn replies_round_trip() {
+        for reply in [
+            Reply::NeedsSetup,
+            Reply::Ready,
+            Reply::Wait(30),
+            Reply::Wrong(0),
+            Reply::Wrong(3600),
+            Reply::Granted,
+            Reply::TooShort,
+            Reply::Damaged,
+            Reply::Failed,
+        ] {
+            let line = reply.encode();
+            assert_eq!(Reply::decode(line.trim_end()), Some(reply));
+        }
+        assert_eq!(Reply::decode("wait -1"), None);
+        assert_eq!(Reply::decode("granted now"), None);
+    }
+
+    #[test]
+    fn the_shell_can_only_lock() {
+        assert_eq!(
+            ShellRequest::decode(ShellRequest::Lock.encode().trim_end()),
+            Some(ShellRequest::Lock)
+        );
+        assert_eq!(ShellRequest::decode("unlock"), None);
+        assert_eq!(ShellRequest::decode("granted"), None);
+    }
+
+    #[test]
+    fn lines_are_split_and_limited() {
+        let mut lines = Lines::new();
+        lines.push(b"status\natt");
+        assert_eq!(
+            lines.next_line().unwrap().as_deref().map(String::as_str),
+            Some("status")
+        );
+        assert_eq!(lines.next_line(), Ok(None));
+        lines.push(b"empt 12\n");
+        assert_eq!(
+            lines.next_line().unwrap().as_deref().map(String::as_str),
+            Some("attempt 12")
+        );
+
+        let mut long = Lines::new();
+        long.push(&[b'1'; MAX_LINE]);
+        assert_eq!(long.next_line(), Err(BadLine));
+
+        let mut binary = Lines::new();
+        binary.push(&[0xff, b'\n']);
+        assert_eq!(binary.next_line(), Err(BadLine));
+    }
+
+    #[test]
+    fn lines_travel_over_a_socket() {
+        let (a, b) = UnixStream::pair().expect("socket pair");
+        b.set_nonblocking(true).expect("non-blocking");
+        send(&a, &Request::Status.encode()).expect("send");
+        let mut lines = Lines::new();
+        assert!(lines.read_from(&b).expect("read"));
+        assert_eq!(
+            lines.next_line().unwrap().as_deref().map(String::as_str),
+            Some("status")
+        );
+        drop(a);
+        assert!(!lines.read_from(&b).expect("read after close"));
+    }
+}

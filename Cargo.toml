@@ -11,7 +11,9 @@ repository = "https://github.com/EdoSag/BazeletOS"
 publish = false
 
 [workspace.dependencies]
+authd = { path = "crates/authd" }
 branding = { path = "crates/branding" }
+control = { path = "crates/control" }
 i18n = { path = "crates/i18n" }
 ui = { path = "crates/ui" }
 
