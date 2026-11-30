@@ -1,21 +1,27 @@
 //! The Wayland compositor.
 //!
-//! For now it runs nested, as a window on a desktop. It starts locked, starts
-//! the shell, and shows the shell's lock screen until the shell unlocks.
+//! For now it runs nested, as a window on a desktop. It starts locked,
+//! starts `authd`, the lock screen and the shell, and shows only the lock
+//! screen until `authd` grants an unlock.
 
 mod backend;
+mod children;
 mod handlers;
 mod input;
 mod session;
-mod shell_process;
 mod state;
 
-use std::{ffi::OsString, path::PathBuf, time::Duration};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
+use control::{Reply, Request, ShellRequest};
 use smithay::{
     reexports::{
         calloop::{
-            EventLoop, Interest, Mode, PostAction,
+            EventLoop, Interest, LoopHandle, Mode, PostAction,
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
@@ -24,17 +30,93 @@ use smithay::{
     wayland::socket::ListeningSocketSource,
 };
 
-use crate::{shell_process::ShellProcess, state::State};
+use crate::{
+    children::{Role, Supervised},
+    state::State,
+};
 
 /// What the event loop hands to every callback.
 pub struct Loop {
     state: State,
     display: Display<State>,
-    shell: ShellProcess,
+    handle: LoopHandle<'static, Loop>,
+    auth: Supervised,
+    lock_screen: Supervised,
+    shell: Supervised,
 }
 
-/// How often the compositor checks that the shell is still running.
-const SHELL_CHECK: Duration = Duration::from_secs(1);
+/// How often the compositor checks that its programs are still running.
+const CHILD_CHECK: Duration = Duration::from_secs(1);
+
+impl Loop {
+    /// Starts whatever should be running and is not: `authd` and the shell
+    /// always, the lock screen while the session is locked.
+    fn ensure_children(&mut self) {
+        let display = &mut self.state.display_handle;
+        let socket = &self.state.socket_name;
+        self.auth.ensure_running(display, socket, &self.handle);
+        if self.state.session.is_locked() {
+            self.lock_screen
+                .ensure_running(display, socket, &self.handle);
+        }
+        self.shell.ensure_running(display, socket, &self.handle);
+    }
+
+    fn child(&mut self, role: Role) -> &mut Supervised {
+        match role {
+            Role::Auth => &mut self.auth,
+            Role::LockScreen => &mut self.lock_screen,
+            Role::Shell => &mut self.shell,
+        }
+    }
+
+    /// Stops a program that broke the rules, if it is still that run.
+    fn stop_child(&mut self, role: Role, generation: u64) {
+        let child = self.child(role);
+        if child.is_current(generation) {
+            child.stop();
+        }
+    }
+
+    /// One line from a program's control socket.
+    ///
+    /// The lock screen's requests go to `authd`, and `authd`'s replies go
+    /// back to the lock screen. A grant is noted on the way. The digits are
+    /// never logged.
+    fn on_control_line(&mut self, role: Role, generation: u64, line: &str) {
+        if !self.child(role).is_current(generation) {
+            return;
+        }
+        match role {
+            Role::LockScreen => {
+                let Some(request) = Request::decode(line) else {
+                    tracing::warn!("the lock screen sent something that is not a request");
+                    return;
+                };
+                if !self.auth.send(&request.encode()) {
+                    self.lock_screen.send(&Reply::Failed.encode());
+                }
+            }
+            Role::Auth => {
+                let Some(reply) = Reply::decode(line) else {
+                    tracing::warn!("authd sent something that is not a reply");
+                    return;
+                };
+                if reply == Reply::Granted {
+                    self.state.session.grant(Instant::now());
+                }
+                self.lock_screen.send(&reply.encode());
+            }
+            Role::Shell => match ShellRequest::decode(line) {
+                Some(ShellRequest::Lock) => {
+                    self.state.lock_now();
+                    self.ensure_children();
+                }
+                None => tracing::warn!("the shell sent something that is not a request"),
+            },
+        }
+    }
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -42,6 +124,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let shell_program = shell_program()?;
+    let beside_us = |name: &str| -> std::io::Result<PathBuf> {
+        Ok(std::env::current_exe()?.with_file_name(name))
+    };
 
     let mut event_loop: EventLoop<'static, Loop> = EventLoop::try_new()?;
     let handle = event_loop.handle();
@@ -70,21 +155,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(socket = ?state.socket_name, "{} is running", branding::PRODUCT_NAME);
 
     handle.insert_source(Timer::immediate(), |_, _, data| {
-        data.shell
-            .ensure_running(&mut data.state.display_handle, &data.state.socket_name);
-        TimeoutAction::ToDuration(SHELL_CHECK)
+        data.ensure_children();
+        TimeoutAction::ToDuration(CHILD_CHECK)
     })?;
 
     let mut data = Loop {
         state,
         display,
-        shell: ShellProcess::new(shell_program),
+        handle: handle.clone(),
+        auth: Supervised::new(Role::Auth, beside_us("authd")?),
+        lock_screen: Supervised::new(Role::LockScreen, beside_us("lockscreen")?),
+        shell: Supervised::new(Role::Shell, shell_program),
     };
     event_loop.run(None, &mut data, |data| {
         let _ = data.display.flush_clients();
     })?;
 
     data.shell.stop();
+    data.lock_screen.stop();
+    data.auth.stop();
     Ok(())
 }
 
@@ -109,9 +198,7 @@ fn shell_program() -> Result<PathBuf, Box<dyn std::error::Error>> {
     if let Some(path) = parse_args(std::env::args_os().skip(1))? {
         return Ok(path);
     }
-    let mut path = std::env::current_exe()?;
-    path.set_file_name("shell");
-    Ok(path)
+    Ok(std::env::current_exe()?.with_file_name(Path::new("shell")))
 }
 
 #[cfg(test)]

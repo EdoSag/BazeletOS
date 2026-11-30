@@ -1,4 +1,4 @@
-//! The shell's screens.
+//! The home screen.
 //!
 //! Everything here is written in reading order and placed through
 //! `ui::widget`, so the same code gives the English and the Hebrew layout.
@@ -9,7 +9,7 @@ use iced_widget::{Column, Space, button, column, container};
 use ui::{
     Edge, Element, Insets,
     runtime::FONT_BOLD,
-    widget::{align, centered, label, padding, row},
+    widget::{align, label, padding, row},
 };
 
 use crate::model::{Message, Model};
@@ -44,46 +44,6 @@ fn language_button<'a>(model: &Model) -> Element<'a, Message> {
         messages::language_name(model.locale.next()),
         Message::SwitchLanguage,
     )
-}
-
-/// The lock screen: the time, the date and an unlock button.
-pub fn lock(model: &Model) -> Element<'_, Message> {
-    let direction = model.locale.direction();
-    let clock = model.clock;
-    let date =
-        messages::date(model.locale, clock.weekday, clock.day, clock.month).unwrap_or_default();
-
-    let unlock = button(centered(label(tr(model.locale, Text::Unlock)).size(18)))
-        .width(Length::Fill)
-        .padding(14)
-        .style(button::primary)
-        .on_press(Message::Unlock);
-
-    column![
-        align(direction, Edge::End, language_button(model)),
-        Space::new().height(96),
-        centered(label(clock.time()).size(84).font(FONT_BOLD)),
-        centered(label(date).size(18)),
-        Space::new().height(Length::Fill),
-        centered(
-            label(tr(model.locale, Text::NoPasscodeYet))
-                .size(13)
-                .style(|theme: &Theme| iced_widget::text::Style {
-                    color: Some(
-                        theme
-                            .extended_palette()
-                            .background
-                            .weak
-                            .text
-                            .scale_alpha(0.7)
-                    ),
-                })
-        ),
-        Space::new().height(12),
-        unlock,
-    ]
-    .padding(MARGIN)
-    .into()
 }
 
 /// One app in the grid: a coloured tile with the name's first letter, and
@@ -176,7 +136,7 @@ mod tests {
     use i18n::Locale;
 
     use super::*;
-    use crate::{apps::App, model::Clock};
+    use crate::apps::App;
 
     const SIZE: (u32, u32) = (400, 800);
 
@@ -185,19 +145,7 @@ mod tests {
             name,
             program: PathBuf::from("/bin/true"),
         };
-        let mut model = Model::new(
-            locale,
-            vec![app(Text::About), app(Text::Terminal)],
-            Clock {
-                hour: 14,
-                minute: 42,
-                weekday: 3,
-                day: 25,
-                month: 11,
-            },
-        );
-        model.locked = false;
-        model
+        Model::new(locale, vec![app(Text::About), app(Text::Terminal)])
     }
 
     fn render(element: Element<'_, Message>) -> Vec<u8> {
@@ -242,14 +190,12 @@ mod tests {
     }
 
     #[test]
-    fn both_screens_draw_in_both_languages() {
+    fn the_home_screen_draws_in_both_languages() {
         for locale in Locale::ALL {
-            let model = model(locale);
-            for pixels in [render(lock(&model)), render(home(&model))] {
-                assert_eq!(pixels.len(), (SIZE.0 * SIZE.1 * 4) as usize);
-                let background = &pixels[..4];
-                assert!(pixels.chunks_exact(4).any(|pixel| pixel != background));
-            }
+            let pixels = render(home(&model(locale)));
+            assert_eq!(pixels.len(), (SIZE.0 * SIZE.1 * 4) as usize);
+            let background = &pixels[..4];
+            assert!(pixels.chunks_exact(4).any(|pixel| pixel != background));
         }
     }
 }

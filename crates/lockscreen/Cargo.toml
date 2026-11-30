@@ -1,0 +1,21 @@
+[package]
+name = "lockscreen"
+description = "The lock screen: a keypad for the PIN."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+branding.workspace = true
+control.workspace = true
+i18n.workspace = true
+ui.workspace = true
+iced_core = "0.14.0"
+iced_widget = "0.14.2"
+jiff = "1"
+
+[lints]
+workspace = true

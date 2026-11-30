@@ -11,10 +11,32 @@ use crate::Locale;
 /// A piece of interface text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Text {
-    /// The button that unlocks the lock screen.
-    Unlock,
-    /// Shown on the lock screen while there is no passcode support.
-    NoPasscodeYet,
+    /// Lock screen: asks for the PIN.
+    EnterPin,
+    /// Lock screen, first run: asks for a new PIN.
+    ChoosePin,
+    /// Lock screen, first run: asks for the new PIN a second time.
+    ConfirmPin,
+    /// Lock screen, first run: the two new PINs differ.
+    PinsDiffer,
+    /// Lock screen: the new PIN is too short.
+    PinTooShort,
+    /// Lock screen: the PIN was wrong.
+    WrongPin,
+    /// Lock screen: the wait after wrong guesses. Takes `{time}`.
+    TryAgainIn,
+    /// Lock screen: the PIN is being checked.
+    Checking,
+    /// Lock screen: the stored PIN cannot be read.
+    PinDamaged,
+    /// Lock screen: a request failed on the way.
+    TryAgain,
+    /// Lock screen: the key that confirms the PIN.
+    Confirm,
+    /// Lock screen: the key that removes the last digit.
+    Delete,
+    /// Lock screen: says what the lock is worth on a desktop.
+    DesktopLockNote,
     /// The heading above the app grid.
     Apps,
     /// The button that locks the session.
@@ -41,9 +63,20 @@ pub enum Text {
 
 impl Text {
     /// Every text, for tests.
-    pub const ALL: [Self; 13] = [
-        Self::Unlock,
-        Self::NoPasscodeYet,
+    pub const ALL: [Self; 24] = [
+        Self::EnterPin,
+        Self::ChoosePin,
+        Self::ConfirmPin,
+        Self::PinsDiffer,
+        Self::PinTooShort,
+        Self::WrongPin,
+        Self::TryAgainIn,
+        Self::Checking,
+        Self::PinDamaged,
+        Self::TryAgain,
+        Self::Confirm,
+        Self::Delete,
+        Self::DesktopLockNote,
         Self::Apps,
         Self::Lock,
         Self::About,
@@ -63,8 +96,19 @@ impl Text {
 pub const fn tr(locale: Locale, text: Text) -> &'static str {
     match locale {
         Locale::En => match text {
-            Text::Unlock => "Unlock",
-            Text::NoPasscodeYet => "Development build. There is no passcode yet.",
+            Text::EnterPin => "Enter your PIN",
+            Text::ChoosePin => "Choose a PIN of at least 6 digits",
+            Text::ConfirmPin => "Enter the new PIN again",
+            Text::PinsDiffer => "The two PINs were different. Start again.",
+            Text::PinTooShort => "A PIN needs at least 6 digits",
+            Text::WrongPin => "Wrong PIN",
+            Text::TryAgainIn => "Try again in {time}",
+            Text::Checking => "Checking…",
+            Text::PinDamaged => "The saved PIN cannot be read. The device stays locked.",
+            Text::TryAgain => "Something went wrong. Try again.",
+            Text::Confirm => "OK",
+            Text::Delete => "Delete",
+            Text::DesktopLockNote => "Development build. On a desktop this lock only demonstrates.",
             Text::Apps => "Apps",
             Text::Lock => "Lock",
             Text::About => "About",
@@ -80,8 +124,19 @@ pub const fn tr(locale: Locale, text: Text) -> &'static str {
             Text::Close => "Close",
         },
         Locale::He => match text {
-            Text::Unlock => "ביטול נעילה",
-            Text::NoPasscodeYet => "גרסת פיתוח. עדיין אין קוד נעילה.",
+            Text::EnterPin => "יש להזין את הקוד",
+            Text::ChoosePin => "יש לבחור קוד בן 6 ספרות לפחות",
+            Text::ConfirmPin => "יש להזין שוב את הקוד החדש",
+            Text::PinsDiffer => "שני הקודים היו שונים. יש להתחיל מחדש.",
+            Text::PinTooShort => "קוד צריך לכלול 6 ספרות לפחות",
+            Text::WrongPin => "קוד שגוי",
+            Text::TryAgainIn => "אפשר לנסות שוב בעוד {time}",
+            Text::Checking => "בבדיקה…",
+            Text::PinDamaged => "לא ניתן לקרוא את הקוד השמור. המכשיר נשאר נעול.",
+            Text::TryAgain => "משהו השתבש. יש לנסות שוב.",
+            Text::Confirm => "אישור",
+            Text::Delete => "מחיקה",
+            Text::DesktopLockNote => "גרסת פיתוח. במחשב שולחני הנעילה היא להדגמה בלבד.",
             Text::Apps => "יישומים",
             Text::Lock => "נעילה",
             Text::About => "אודות",
@@ -106,6 +161,15 @@ pub const fn tr(locale: Locale, text: Text) -> &'static str {
 #[must_use]
 pub fn tr_name(locale: Locale, text: Text, name: &str) -> String {
     tr(locale, text).replace("{name}", &crate::isolate_unknown(name))
+}
+
+/// A wait as minutes and seconds, such as `1:05`, inside a sentence.
+///
+/// The time is isolated left to right, so it reads correctly inside Hebrew.
+#[must_use]
+pub fn try_again_in(locale: Locale, seconds: u64) -> String {
+    let time = format!("{}:{:02}", seconds / 60, seconds % 60);
+    tr(locale, Text::TryAgainIn).replace("{time}", &crate::isolate_ltr(&time))
 }
 
 /// A language's own name, for the language switch.
@@ -236,6 +300,15 @@ mod tests {
             date(Locale::He, 3, 25, 11).as_deref(),
             Some("יום רביעי, 25 בנובמבר")
         );
+    }
+
+    #[test]
+    fn waits_are_minutes_and_seconds_isolated() {
+        assert_eq!(
+            try_again_in(Locale::En, 65),
+            "Try again in \u{2066}1:05\u{2069}"
+        );
+        assert!(try_again_in(Locale::He, 3600).contains("\u{2066}60:00\u{2069}"));
     }
 
     #[test]

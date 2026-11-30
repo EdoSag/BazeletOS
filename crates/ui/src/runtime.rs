@@ -6,10 +6,11 @@
 //! kinds of surface the system shell needs: a session lock surface and a
 //! layer surface.
 //!
-//! Limits, to be lifted as later milestones need them: one output, no
-//! keyboard or touch input, and every frame is drawn in full.
+//! Limits, to be lifted as later milestones need them: one output, no touch
+//! input, only the few keys in [`Key`] from the keyboard, and every frame is
+//! drawn in full.
 
-use std::{borrow::Cow, time::Duration};
+use std::{borrow::Cow, os::fd::OwnedFd, time::Duration};
 
 use iced_core::{
     Color, Event, Font, Pixels, Point, Size, clipboard, mouse,
@@ -25,7 +26,8 @@ use smithay_client_toolkit::{
     output::{OutputHandler, OutputState},
     reexports::{
         calloop::{
-            EventLoop,
+            EventLoop, Interest, Mode, PostAction,
+            generic::Generic,
             timer::{TimeoutAction, Timer},
         },
         calloop_wayland_source::WaylandSource,
@@ -34,6 +36,7 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
     },
     session_lock::{
@@ -57,7 +60,8 @@ use wayland_client::{
     Connection, QueueHandle,
     globals::registry_queue_init,
     protocol::{
-        wl_output::WlOutput, wl_pointer::WlPointer, wl_seat::WlSeat, wl_shm, wl_surface::WlSurface,
+        wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer, wl_seat::WlSeat,
+        wl_shm, wl_surface::WlSurface,
     },
 };
 
@@ -181,12 +185,42 @@ pub enum Role {
 /// Something a program asks the runtime to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// Lock the session and show the lock screen. Shell only.
-    Lock,
-    /// Unlock the session. Shell only.
+    /// Give up the session lock. Lock screen only; the compositor accepts it
+    /// only after `authd` granted it.
     Unlock,
     /// Stop the program.
     Exit,
+}
+
+/// A key from a hardware keyboard. Only the keys a keypad needs, for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    /// A digit, 0 to 9, from the main row or the number pad.
+    Digit(u8),
+    /// Delete the last character.
+    Backspace,
+    /// Confirm.
+    Enter,
+}
+
+impl Key {
+    /// The key for a keysym, if it is one of ours.
+    #[must_use]
+    pub fn from_keysym(keysym: u32) -> Option<Self> {
+        // Values from xkbcommon-keysyms.h.
+        const DIGIT_0: u32 = 0x30;
+        const KP_0: u32 = 0xffb0;
+        const BACKSPACE: u32 = 0xff08;
+        const RETURN: u32 = 0xff0d;
+        const KP_ENTER: u32 = 0xff8d;
+        match keysym {
+            DIGIT_0..=0x39 => Some(Self::Digit((keysym - DIGIT_0) as u8)),
+            KP_0..=0xffb9 => Some(Self::Digit((keysym - KP_0) as u8)),
+            BACKSPACE => Some(Self::Backspace),
+            RETURN | KP_ENTER => Some(Self::Enter),
+            _ => None,
+        }
+    }
 }
 
 /// A program with one or more screens.
@@ -202,6 +236,17 @@ pub trait Program {
 
     /// Called at the interval set in [`Config::tick`], for clocks and the like.
     fn tick(&mut self) {}
+
+    /// A key was pressed while one of the program's surfaces had the
+    /// keyboard.
+    fn key(&mut self, _key: Key) -> Vec<Action> {
+        Vec::new()
+    }
+
+    /// The file in [`Config::watch`] has something to read.
+    fn readable(&mut self) -> Vec<Action> {
+        Vec::new()
+    }
 }
 
 /// What kind of program to run.
@@ -209,13 +254,15 @@ pub trait Program {
 pub enum Kind {
     /// An app with one window.
     App,
-    /// The system shell: a lock screen and a home screen. The session is
-    /// locked as soon as the shell starts.
-    Shell,
+    /// The home screen, behind all apps. Needs the shell's connection.
+    Home,
+    /// The lock screen. Takes the session lock as soon as it starts, and
+    /// stops if it cannot. Needs the lock screen's connection.
+    Lock,
 }
 
 /// How to run a program.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Config {
     /// App or shell.
     pub kind: Kind,
@@ -225,6 +272,9 @@ pub struct Config {
     pub title: String,
     /// How often to call [`Program::tick`].
     pub tick: Option<Duration>,
+    /// A file to watch, such as a control socket. [`Program::readable`] is
+    /// called when it has something to read.
+    pub watch: Option<OwnedFd>,
 }
 
 /// Why a program could not run.
@@ -253,6 +303,8 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
         lock_manager: SessionLockState::new(&globals, &qh),
         lock: None,
         pointer: None,
+        keyboard: None,
+        pending: Vec::new(),
         views: Vec::new(),
         exit: false,
     };
@@ -272,10 +324,8 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
                 .views
                 .push(View::new(Role::Window, Keep::Window(window)));
         }
-        Kind::Shell => {
-            // Lock first, so the home screen is never visible before the
-            // lock screen is up.
-            runtime.lock_session(&qh)?;
+        Kind::Lock => runtime.lock_session(&qh)?,
+        Kind::Home => {
             let output = runtime.first_output()?;
             let layers = LayerShell::bind(&globals, &qh)?;
             let surface = runtime.compositor.create_surface(&qh);
@@ -298,7 +348,18 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
     }
 
     let mut event_loop: EventLoop<'static, Runtime<P>> = EventLoop::try_new()?;
-    WaylandSource::new(connection, queue).insert(event_loop.handle())?;
+    WaylandSource::new(connection.clone(), queue).insert(event_loop.handle())?;
+    if let Some(fd) = config.watch {
+        event_loop.handle().insert_source(
+            Generic::new(fd, Interest::READ, Mode::Level),
+            |_, _, runtime| {
+                let actions = runtime.program.readable();
+                runtime.pending.extend(actions);
+                runtime.mark_all_dirty();
+                Ok(PostAction::Continue)
+            },
+        )?;
+    }
     if let Some(interval) = config.tick {
         event_loop.handle().insert_source(
             Timer::from_duration(interval),
@@ -314,6 +375,9 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
         event_loop.dispatch(None, &mut runtime)?;
         runtime.pump(&qh)?;
     }
+    // Requests made just before exiting, such as an unlock, must reach the
+    // compositor before the connection closes.
+    connection.flush()?;
     Ok(())
 }
 
@@ -385,6 +449,9 @@ struct Runtime<P: Program> {
     /// The session lock, while this program holds it.
     lock: Option<SessionLock>,
     pointer: Option<WlPointer>,
+    keyboard: Option<WlKeyboard>,
+    /// Actions asked for outside a pointer event, applied on the next pump.
+    pending: Vec<Action>,
 
     views: Vec<View>,
     exit: bool,
@@ -460,13 +527,14 @@ impl<P: Program + 'static> Runtime<P> {
         if !messages.is_empty() {
             self.mark_all_dirty();
         }
+        let mut actions = std::mem::take(&mut self.pending);
         for message in messages {
-            for action in self.program.update(message) {
-                match action {
-                    Action::Lock => self.lock_session(qh)?,
-                    Action::Unlock => self.unlock_session(),
-                    Action::Exit => self.exit = true,
-                }
+            actions.extend(self.program.update(message));
+        }
+        for action in actions {
+            match action {
+                Action::Unlock => self.unlock_session(),
+                Action::Exit => self.exit = true,
             }
         }
 
@@ -588,6 +656,9 @@ impl<P: Program + 'static> SeatHandler for Runtime<P> {
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
         }
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok();
+        }
     }
 
     fn remove_capability(
@@ -601,6 +672,11 @@ impl<P: Program + 'static> SeatHandler for Runtime<P> {
             && let Some(pointer) = self.pointer.take()
         {
             pointer.release();
+        }
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
+            keyboard.release();
         }
     }
 
@@ -670,12 +746,91 @@ impl<P: Program + 'static> PointerHandler for Runtime<P> {
     }
 }
 
+impl<P: Program + 'static> Runtime<P> {
+    fn on_key(&mut self, event: &KeyEvent) {
+        let Some(key) = Key::from_keysym(event.keysym.raw()) else {
+            return;
+        };
+        let actions = self.program.key(key);
+        self.pending.extend(actions);
+        self.mark_all_dirty();
+    }
+}
+
+impl<P: Program + 'static> KeyboardHandler for Runtime<P> {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: &WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: &WlSurface,
+        _: u32,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.on_key(&event);
+    }
+
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+        // A held key does not type the same digit again.
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        _: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+    }
+}
+
 impl<P: Program + 'static> SessionLockHandler for Runtime<P> {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {}
 
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
-        // The compositor refused or ended the lock. A shell that cannot lock
-        // must not keep running as if it had.
+        // The compositor refused or ended the lock. A lock screen that
+        // cannot lock must not keep running as if it had.
         self.exit = true;
     }
 
@@ -754,3 +909,20 @@ impl<P: Program + 'static> ProvidesRegistryState for Runtime<P> {
 
 delegate_registry!(@<P: Program + 'static> Runtime<P>);
 delegate_dispatch2!(@<P: Program + 'static> Runtime<P>);
+
+#[cfg(test)]
+mod tests {
+    use super::Key;
+
+    #[test]
+    fn keypad_keys() {
+        assert_eq!(Key::from_keysym(0x30), Some(Key::Digit(0)));
+        assert_eq!(Key::from_keysym(0x39), Some(Key::Digit(9)));
+        assert_eq!(Key::from_keysym(0xffb7), Some(Key::Digit(7)));
+        assert_eq!(Key::from_keysym(0xff08), Some(Key::Backspace));
+        assert_eq!(Key::from_keysym(0xff0d), Some(Key::Enter));
+        assert_eq!(Key::from_keysym(0xff8d), Some(Key::Enter));
+        assert_eq!(Key::from_keysym(0x61), None, "the letter a");
+        assert_eq!(Key::from_keysym(0x3a), None, "a colon");
+    }
+}
