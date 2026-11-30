@@ -7,6 +7,13 @@
 /// The product name as shown to people.
 pub const PRODUCT_NAME: &str = "BazeletOS";
 
+/// The product name as a lowercase identifier: folder names and the headers
+/// of on-disk formats.
+///
+/// Changing it changes where data lives and what the file headers say, so a
+/// rename must migrate existing files.
+pub const SYSTEM_ID: &str = "bazeletos";
+
 /// The reverse-DNS prefix for application IDs and D-Bus names.
 pub const APP_ID_PREFIX: &str = "dev.sagron.bazeletos";
 
@@ -15,8 +22,12 @@ pub const APP_ID_PREFIX: &str = "dev.sagron.bazeletos";
 pub enum Component {
     /// The Wayland compositor.
     Compositor,
-    /// The lock screen and home screen.
+    /// The home screen.
     Shell,
+    /// The lock screen.
+    LockScreen,
+    /// The service that checks the lock screen passcode.
+    Auth,
     /// The app that says what this system is.
     About,
 }
@@ -27,6 +38,8 @@ impl Component {
         match self {
             Self::Compositor => "Compositor",
             Self::Shell => "Shell",
+            Self::LockScreen => "LockScreen",
+            Self::Auth => "Auth",
             Self::About => "About",
         }
     }
@@ -64,7 +77,13 @@ mod tests {
 
     #[test]
     fn app_ids_are_valid_bus_names() {
-        for component in [Component::Compositor, Component::Shell, Component::About] {
+        for component in [
+            Component::Compositor,
+            Component::Shell,
+            Component::LockScreen,
+            Component::Auth,
+            Component::About,
+        ] {
             let id = component.app_id();
             assert!(is_valid_bus_name(&id), "{id} is not a valid bus name");
         }
@@ -74,6 +93,16 @@ mod tests {
     fn app_ids_start_with_the_prefix() {
         assert_eq!(Component::Shell.app_id(), "dev.sagron.bazeletos.Shell");
         assert!(Component::Compositor.app_id().starts_with(APP_ID_PREFIX));
+    }
+
+    #[test]
+    fn system_id_is_a_plain_lowercase_word() {
+        assert!(!SYSTEM_ID.is_empty());
+        assert!(
+            SYSTEM_ID
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        );
     }
 
     #[test]
