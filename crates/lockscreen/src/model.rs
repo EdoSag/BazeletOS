@@ -240,9 +240,10 @@ impl Model {
                 self.phase = Phase::Damaged;
             }
             Reply::Failed => {
+                // Asked again on the next tick, not at once: if authd is
+                // being restarted, an immediate retry would fail again.
                 self.notice = Some(Notice::Failed);
                 self.phase = Phase::Starting;
-                return Effect::Send(Request::Status);
             }
         }
         Effect::None
@@ -257,6 +258,7 @@ impl Model {
                 self.phase = Phase::Starting;
                 Effect::Send(Request::Status)
             }
+            Phase::Starting if self.notice == Some(Notice::Failed) => Effect::Send(Request::Status),
             _ => Effect::None,
         }
     }
@@ -388,15 +390,24 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_asks_again() {
+    fn a_failure_asks_again_every_tick_until_answered() {
         let mut model = model();
         let now = model.now;
         model.reply(Reply::Ready, now);
-        assert_eq!(
-            model.reply(Reply::Failed, now),
-            Effect::Send(Request::Status)
-        );
+        type_digits(&mut model, "123456");
+        model.update(Message::Confirm);
+        assert_eq!(model.phase, Phase::Checking);
+        // authd went away before answering.
+        assert_eq!(model.reply(Reply::Failed, now), Effect::None);
         assert_eq!(model.notice, Some(Notice::Failed));
+        assert!(!model.accepts_input());
+        let later = now + Duration::from_secs(1);
+        let status = Effect::Send(Request::Status);
+        assert_eq!(model.tick(Clock::default(), later), status);
+        assert_eq!(model.tick(Clock::default(), later), status);
+        model.reply(Reply::Ready, later);
+        assert!(model.accepts_input());
+        assert_eq!(model.tick(Clock::default(), later), Effect::None);
     }
 
     #[test]

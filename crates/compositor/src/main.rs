@@ -78,6 +78,19 @@ impl Loop {
         }
     }
 
+    /// A program closed its control socket, usually because it exited.
+    ///
+    /// If `authd` went away, any request it had not answered is lost, so
+    /// the lock screen is told the request failed. It asks again once a new
+    /// `authd` runs.
+    fn on_child_closed(&mut self, role: Role, generation: u64) {
+        if role == Role::Auth && self.auth.is_current(generation) {
+            tracing::warn!("authd closed its socket");
+            self.auth.stop();
+            self.lock_screen.send(&Reply::Failed.encode());
+        }
+    }
+
     /// One line from a program's control socket.
     ///
     /// The lock screen's requests go to `authd`, and `authd`'s replies go

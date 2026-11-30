@@ -237,11 +237,12 @@ impl Supervised {
                             }
                         }
                     }
-                    Ok(if open {
-                        PostAction::Continue
+                    if open {
+                        Ok(PostAction::Continue)
                     } else {
-                        PostAction::Remove
-                    })
+                        data.on_child_closed(role, generation);
+                        Ok(PostAction::Remove)
+                    }
                 },
             )
             .map_err(|error| io::Error::other(error.to_string()))?;
