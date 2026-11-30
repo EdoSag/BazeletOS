@@ -6,8 +6,9 @@ written in Rust.
 
 **Status: pre-alpha.** Nothing here runs on a phone yet. What exists is a
 compositor that runs in a window on a Linux desktop and shows a lock
-screen, a home screen and an app launcher, in English and Hebrew. The lock
-screen has no passcode yet.
+screen with a PIN, a home screen and an app launcher, in English and
+Hebrew. On a desktop the PIN only demonstrates the design: everything runs
+as your own user, so it protects nothing there.
 
 "BazeletOS" is a working name. It lives in one place,
 [`crates/branding`](crates/branding), so it stays easy to change.
@@ -18,7 +19,10 @@ screen has no passcode yet.
 | --- | --- |
 | `crates/branding` | The product name and application IDs. Nothing else hard-codes them. |
 | `crates/compositor` | The Wayland compositor, built on Smithay. Runs in a window for now. |
-| `crates/shell` | The lock screen and home screen. |
+| `crates/shell` | The home screen. |
+| `crates/lockscreen` | The lock screen: a keypad for the PIN. |
+| `crates/authd` | Checks the PIN (Argon2id) and counts wrong guesses. |
+| `crates/control` | The messages between the compositor and the programs it starts. |
 | `crates/about` | A small About app, the first app built on the system toolkit. |
 | `crates/ui` | The toolkit layer: direction-aware layout, so every screen mirrors for right-to-left languages, and the code that shows screens on Wayland surfaces. |
 | `crates/i18n` | Locales, interface strings and helpers for mixed Hebrew and English text. |
@@ -47,14 +51,22 @@ sudo apt install build-essential libxkbcommon-dev libwayland-dev libegl1
 Then:
 
 ```sh
-cargo xtask run     # start the session in a window
-cargo xtask check   # fmt, clippy and tests, the same checks CI runs
+cargo xtask run        # start the session in a window
+cargo xtask check      # fmt, clippy and tests, the same checks CI runs
+cargo xtask reset-pin  # forget the PIN, so the next run asks for a new one
 ```
 
-`cargo xtask run` opens a phone-sized window with the lock screen. Press
-**Unlock** to reach the home screen, and press an app to start it. The
-button in the corner switches between English and Hebrew. **Lock** returns
-to the lock screen. Ctrl+Alt+Backspace closes the app in front; there is no
+`cargo xtask run` opens a phone-sized window with the lock screen. The
+first time, it asks you to choose a PIN of at least 6 digits and type it
+twice; after that it asks for the PIN. Click the keys or type the digits,
+then **OK** or Enter. After five wrong PINs in a row you wait 30 seconds,
+then longer with each further wrong one. The PIN is kept, as a hash, in
+`~/.local/state/bazeletos/auth/`. How it works is in
+[ADR 0006](docs/adr/0006-lock-screen-passcode.md).
+
+On the home screen, press an app to start it. The button in the corner
+switches between English and Hebrew, separately on the lock screen and the
+home screen. **Lock** returns to the lock screen. Ctrl+Alt+Backspace closes the app in front; there is no
 home gesture yet. Closing the window ends the session.
 
 The home screen lists the About app and, if they are installed, a terminal
