@@ -223,6 +223,7 @@ The OS must keep a user's data private from apps, networks, thieves and from us,
 **Lock screen and physical access**
 
 - Passphrase or PIN; biometrics only as a convenience on top of it.
+- The lock screen PIN is checked by a separate auth service, Argon2id with a growing wait after five wrong guesses, and the compositor unlocks only on that service's word ([ADR 0006](adr/0006-lock-screen-passcode.md)). Passphrases follow when the toolkit takes text input.
 - USB data disabled while locked; charging only.
 - Notification content hidden while locked by default.
 - Later: a duress code that wipes or opens a decoy profile.
@@ -431,7 +432,7 @@ Five phases lead to version one, each ending at a gate you can see.
 
 After version one: Android apps in Waydroid, push service, backup and migration, Servo as default, second phone.
 
-Phase 2 has a desktop gate before the phone gate: one command starts the compositor in a window on a Linux desktop, shows a lock screen, unlocks to a home screen and launches an app, in English and Hebrew. That gate needs a basic lock screen, so the lock screen starts in phase 2 as a screen with no passcode; passcodes and what they unlock stay in phases 3 and 5. How the compositor, lock screen and home screen fit together is in [ADR 0005](adr/0005-shell-and-session-lock.md).
+Phase 2 has a desktop gate before the phone gate: one command starts the compositor in a window on a Linux desktop, shows a lock screen, unlocks to a home screen and launches an app, in English and Hebrew. That gate needs a basic lock screen, so the lock screen starts in phase 2 as a screen with no passcode; a PIN followed in phase 3 ([ADR 0006](adr/0006-lock-screen-passcode.md)); what unlocking releases stays in phase 5. How the compositor, lock screen and home screen fit together is in [ADR 0005](adr/0005-shell-and-session-lock.md).
 
 Each phase ends at something that can be shown on the phone, and the next phase does not start until it works. No dates are set yet; they depend on hours per week and on which phone we choose.
 

@@ -1,0 +1,254 @@
+//! Starting the system programs and keeping them running.
+//!
+//! The compositor starts three programs itself (ADRs 0005 and 0006):
+//!
+//! - `authd`, which checks the lock screen PIN;
+//! - the lock screen, while the session is locked;
+//! - the shell, which draws the home screen.
+//!
+//! Each gets one end of a control socket as its standard input. The lock
+//! screen and the shell also get an already connected Wayland socket, and
+//! that connection is the only one allowed to use the session lock or layer
+//! shell protocol. Apps connect to the public socket and get neither.
+
+use std::{
+    ffi::OsString,
+    io,
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::Arc,
+};
+
+use control::Lines;
+use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+use smithay::reexports::{
+    calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic},
+    wayland_server::DisplayHandle,
+};
+
+use crate::{
+    Loop,
+    state::{ClientRole, ClientState},
+};
+
+/// Which system program a child is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Checks the PIN. No Wayland connection.
+    Auth,
+    /// Holds the session lock and shows the keypad.
+    LockScreen,
+    /// Draws the home screen.
+    Shell,
+}
+
+impl Role {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Auth => "authd",
+            Self::LockScreen => "the lock screen",
+            Self::Shell => "the shell",
+        }
+    }
+
+    /// The Wayland rights this program's connection gets, if it has one.
+    fn client_role(self) -> Option<ClientRole> {
+        match self {
+            Self::Auth => None,
+            Self::LockScreen => Some(ClientRole::LockScreen),
+            Self::Shell => Some(ClientRole::Shell),
+        }
+    }
+}
+
+/// One system program, running or not.
+pub struct Supervised {
+    role: Role,
+    program: PathBuf,
+    child: Option<Child>,
+    /// The compositor's end of the control socket.
+    control: Option<UnixStream>,
+    /// Counts starts, so lines from an earlier run are told apart.
+    generation: u64,
+}
+
+impl Supervised {
+    /// Remembers which program to run. Nothing is started yet.
+    pub fn new(role: Role, program: PathBuf) -> Self {
+        Self {
+            role,
+            program,
+            child: None,
+            control: None,
+            generation: 0,
+        }
+    }
+
+    /// Whether the program is running.
+    pub fn is_running(&mut self) -> bool {
+        let Some(child) = &mut self.child else {
+            return false;
+        };
+        match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                tracing::info!(%status, "{} stopped", self.role.name());
+                self.forget();
+                false
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not check on {}", self.role.name());
+                false
+            }
+        }
+    }
+
+    /// Whether `generation` is the current run.
+    pub fn is_current(&self, generation: u64) -> bool {
+        self.child.is_some() && generation == self.generation
+    }
+
+    fn forget(&mut self) {
+        self.child = None;
+        self.control = None;
+    }
+
+    /// Starts the program if it is not running.
+    pub fn ensure_running(
+        &mut self,
+        display: &mut DisplayHandle,
+        socket_name: &OsString,
+        handle: &LoopHandle<'static, Loop>,
+    ) {
+        if self.is_running() {
+            return;
+        }
+        self.generation += 1;
+        match self.spawn(display, socket_name, handle) {
+            Ok(()) => tracing::info!("started {}", self.role.name()),
+            Err(error) => {
+                tracing::error!(%error, program = %self.program.display(), "could not start {}", self.role.name());
+                self.forget();
+            }
+        }
+    }
+
+    /// Sends one line. A program that does not take it is stopped, and is
+    /// started again on the next check.
+    pub fn send(&mut self, line: &str) -> bool {
+        let Some(control) = &self.control else {
+            return false;
+        };
+        if let Err(error) = control::send(control, line) {
+            tracing::warn!(%error, "{} did not take a message; stopping it", self.role.name());
+            self.stop();
+            return false;
+        }
+        true
+    }
+
+    /// Stops the program.
+    pub fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.control = None;
+    }
+
+    fn spawn(
+        &mut self,
+        display: &mut DisplayHandle,
+        socket_name: &OsString,
+        handle: &LoopHandle<'static, Loop>,
+    ) -> io::Result<()> {
+        let (ours, theirs) = UnixStream::pair()?;
+        ours.set_nonblocking(true)?;
+
+        let mut command = Command::new(&self.program);
+        command.stdin(Stdio::from(OwnedFd::from(theirs)));
+
+        // The Wayland connection, for programs that draw.
+        let mut wayland = None;
+        if let Some(client_role) = self.role.client_role() {
+            let (ours, theirs) = UnixStream::pair()?;
+            let theirs = OwnedFd::from(theirs);
+            // The child must inherit this socket under its own number, so
+            // close-on-exec is switched off for the moment of the spawn. The
+            // compositor is single threaded, so no other child can be
+            // started in between.
+            let flags = fcntl_getfd(&theirs)?;
+            fcntl_setfd(&theirs, flags.difference(FdFlags::CLOEXEC))?;
+            command
+                .env("WAYLAND_SOCKET", theirs.as_raw_fd().to_string())
+                // Apps the shell launches connect here, without its rights.
+                .env("WAYLAND_DISPLAY", socket_name);
+            wayland = Some((ours, theirs, client_role));
+        } else {
+            command
+                .env_remove("WAYLAND_DISPLAY")
+                .env_remove("WAYLAND_SOCKET");
+        }
+
+        let child = command.spawn();
+        // Our copy of the child's Wayland end is closed here either way.
+        let wayland = wayland.map(|(ours, _theirs, role)| (ours, role));
+        let child = child?;
+
+        if let Some((ours, role)) = wayland {
+            display
+                .insert_client(
+                    ours,
+                    Arc::new(ClientState {
+                        role,
+                        ..ClientState::default()
+                    }),
+                )
+                .map_err(io::Error::other)?;
+        }
+
+        let reader = ours.try_clone()?;
+        let role = self.role;
+        let generation = self.generation;
+        let mut lines = Lines::new();
+        handle
+            .insert_source(
+                Generic::new(reader, Interest::READ, Mode::Level),
+                move |_, stream, data| {
+                    let open = match lines.read_from(stream) {
+                        Ok(open) => open,
+                        Err(error) => {
+                            tracing::warn!(%error, "reading from {}", role.name());
+                            false
+                        }
+                    };
+                    loop {
+                        match lines.next_line() {
+                            Ok(Some(line)) => data.on_control_line(role, generation, &line),
+                            Ok(None) => break,
+                            Err(_) => {
+                                tracing::warn!("{} sent a bad line; stopping it", role.name());
+                                data.stop_child(role, generation);
+                                return Ok(PostAction::Remove);
+                            }
+                        }
+                    }
+                    if open {
+                        Ok(PostAction::Continue)
+                    } else {
+                        data.on_child_closed(role, generation);
+                        Ok(PostAction::Remove)
+                    }
+                },
+            )
+            .map_err(|error| io::Error::other(error.to_string()))?;
+
+        self.child = Some(child);
+        self.control = Some(ours);
+        Ok(())
+    }
+}

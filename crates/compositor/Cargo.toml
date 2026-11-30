@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 branding.workspace = true
+control.workspace = true
 rustix = { version = "1", features = ["fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

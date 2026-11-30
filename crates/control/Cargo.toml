@@ -1,0 +1,15 @@
+[package]
+name = "control"
+description = "Messages between the compositor and the system programs it starts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+zeroize = "1.9.2"
+
+[lints]
+workspace = true

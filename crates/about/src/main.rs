@@ -80,6 +80,7 @@ fn main() -> ExitCode {
         app_id: branding::Component::About.app_id(),
         title: tr_name(about.locale, Text::AboutHeading, branding::PRODUCT_NAME),
         tick: None,
+        watch: None,
     };
     match ui::runtime::run(about, config) {
         Ok(()) => ExitCode::SUCCESS,

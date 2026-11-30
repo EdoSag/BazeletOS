@@ -14,3 +14,4 @@ Copy [`template.md`](template.md) to start a new record.
 | [0003](0003-name-and-licences.md) | Working name, application ID and licences | Accepted |
 | [0004](0004-ui-toolkit-and-font.md) | UI toolkit and bundled font | Accepted |
 | [0005](0005-shell-and-session-lock.md) | The shell is a client, and the session starts locked | Accepted |
+| [0006](0006-lock-screen-passcode.md) | A PIN on the lock screen, checked by a separate auth service | Accepted |

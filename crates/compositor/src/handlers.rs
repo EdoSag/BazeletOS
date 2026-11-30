@@ -344,7 +344,10 @@ impl SessionLockHandler for State {
     }
 
     fn unlock(&mut self) {
-        self.session.unlock();
+        // The lock screen asks; only a grant from authd lets it through.
+        if !self.session.unlock(std::time::Instant::now()) {
+            tracing::warn!("refused an unlock that authd did not grant; the session stays locked");
+        }
         self.lock_holder = None;
         self.lock_surface = None;
         self.refresh_focus();

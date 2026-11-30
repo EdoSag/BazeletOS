@@ -1,0 +1,19 @@
+[package]
+name = "authd"
+description = "Checks the lock screen PIN and counts wrong guesses."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+branding.workspace = true
+control.workspace = true
+argon2 = "0.6.0"
+rustix = { version = "1", features = ["time"] }
+zeroize = "1.9.2"
+
+[lints]
+workspace = true
