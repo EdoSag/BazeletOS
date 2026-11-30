@@ -10,9 +10,10 @@ const USAGE: &str = "\
 Usage: cargo xtask <command>
 
 Commands:
-  run     Start the session in a window: lock screen, then home screen
-  check   Run the checks CI runs: fmt, clippy and tests
-  help    Show this message
+  run        Start the session in a window: lock screen, then home screen
+  check      Run the checks CI runs: fmt, clippy and tests
+  reset-pin  Forget the lock screen PIN, so the next run asks for a new one
+  help       Show this message
 ";
 
 /// A command the user asked for.
@@ -20,6 +21,7 @@ Commands:
 enum Task {
     Run,
     Check,
+    ResetPin,
     Help,
 }
 
@@ -29,6 +31,7 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Task, String> {
     let task = match args.next().as_deref() {
         Some("run") => Task::Run,
         Some("check") => Task::Check,
+        Some("reset-pin") => Task::ResetPin,
         None | Some("help" | "--help" | "-h") => Task::Help,
         Some(other) => return Err(format!("unknown command `{other}`")),
     };
@@ -52,17 +55,47 @@ fn cargo(args: &[&str]) -> bool {
 }
 
 fn run() -> bool {
-    // The compositor starts the shell, and the shell starts apps, from the
-    // directory the compositor itself is in. So all three are built first.
+    // The compositor starts authd, the lock screen and the shell, and the
+    // shell starts apps, from the directory the compositor itself is in. So
+    // all of them are built first.
     cargo(&[
         "build",
         "--package",
         "compositor",
         "--package",
+        "authd",
+        "--package",
+        "lockscreen",
+        "--package",
         "shell",
         "--package",
         "about",
     ]) && cargo(&["run", "--quiet", "--package", "compositor"])
+}
+
+fn reset_pin() -> bool {
+    // The same folder authd uses. Only for desktop development.
+    let Some(dir) = authd::store::default_dir(|key| env::var(key).ok()) else {
+        eprintln!("set HOME or XDG_STATE_HOME");
+        return false;
+    };
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {
+            println!(
+                "Removed {}. The next run asks for a new PIN.",
+                dir.display()
+            );
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            println!("No PIN was set ({} does not exist).", dir.display());
+            true
+        }
+        Err(error) => {
+            eprintln!("could not remove {}: {error}", dir.display());
+            false
+        }
+    }
 }
 
 fn check() -> bool {
@@ -83,6 +116,7 @@ fn main() -> ExitCode {
     let ok = match parse(env::args().skip(1)) {
         Ok(Task::Run) => run(),
         Ok(Task::Check) => check(),
+        Ok(Task::ResetPin) => reset_pin(),
         Ok(Task::Help) => {
             print!("{USAGE}");
             true
@@ -111,6 +145,7 @@ mod tests {
     fn known_commands_parse() {
         assert_eq!(parse(args(&["run"])), Ok(Task::Run));
         assert_eq!(parse(args(&["check"])), Ok(Task::Check));
+        assert_eq!(parse(args(&["reset-pin"])), Ok(Task::ResetPin));
     }
 
     #[test]
