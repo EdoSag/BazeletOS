@@ -1,6 +1,6 @@
 [package]
 name = "shell"
-description = "The lock screen and home screen."
+description = "The home screen."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,11 +10,11 @@ publish.workspace = true
 
 [dependencies]
 branding.workspace = true
+control.workspace = true
 i18n.workspace = true
 ui.workspace = true
 iced_core = "0.14.0"
 iced_widget = "0.14.2"
-jiff = "1"
 
 [lints]
 workspace = true

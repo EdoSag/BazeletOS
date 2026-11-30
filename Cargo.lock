@@ -330,6 +330,7 @@ name = "compositor"
 version = "0.0.0"
 dependencies = [
  "branding",
+ "control",
  "rustix 1.1.6",
  "smithay",
  "tracing",
@@ -1199,6 +1200,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "lockscreen"
+version = "0.0.0"
+dependencies = [
+ "branding",
+ "control",
+ "i18n",
+ "iced_core",
+ "iced_widget",
+ "jiff",
+ "ui",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2030,10 +2044,10 @@ name = "shell"
 version = "0.0.0"
 dependencies = [
  "branding",
+ "control",
  "i18n",
  "iced_core",
  "iced_widget",
- "jiff",
  "ui",
 ]
 
@@ -2170,11 +2184,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "74dc9ee14b0fdcb535f9556141bacac070c994a977d2240ee455d7438a617f00"
 dependencies = [
  "bitflags 2.13.2",
+ "bytemuck",
  "calloop 0.14.5",
  "calloop-wayland-source 0.4.1",
  "cursor-icon",
  "log",
  "memmap2",
+ "pkg-config",
  "rustix 1.1.6",
  "thiserror 2.0.21",
  "wayland-client",
@@ -2185,6 +2201,7 @@ dependencies = [
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "wayland-scanner",
+ "xkbcommon",
  "xkeysym",
 ]
 
@@ -3046,6 +3063,9 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
+dependencies = [
+ "bytemuck",
+]
 
 [[package]]
 name = "xml-rs"
@@ -3056,6 +3076,9 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 [[package]]
 name = "xtask"
 version = "0.0.0"
+dependencies = [
+ "authd",
+]
 
 [[package]]
 name = "yazi"

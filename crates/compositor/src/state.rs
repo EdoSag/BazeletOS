@@ -81,14 +81,25 @@ pub struct State {
     pub seat: Seat<State>,
 }
 
+/// What rights a client's connection has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClientRole {
+    /// An app on the public socket: no special rights.
+    #[default]
+    App,
+    /// The shell, started by the compositor: may use layer shell.
+    Shell,
+    /// The lock screen, started by the compositor: may lock the session.
+    LockScreen,
+}
+
 /// What the compositor knows about each connected client.
 #[derive(Default)]
 pub struct ClientState {
     /// Per-client state of `wl_compositor`.
     pub compositor_state: CompositorClientState,
-    /// Whether this client is the system shell, which the compositor started
-    /// itself. Only the shell may lock the session or use layer shell.
-    pub is_shell: bool,
+    /// What this client may do.
+    pub role: ClientRole,
 }
 
 impl ClientData for ClientState {
@@ -96,11 +107,21 @@ impl ClientData for ClientState {
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
 }
 
-/// Whether a client is the system shell.
-pub fn is_shell(client: &Client) -> bool {
+fn role(client: &Client) -> ClientRole {
     client
         .get_data::<ClientState>()
-        .is_some_and(|data| data.is_shell)
+        .map(|data| data.role)
+        .unwrap_or_default()
+}
+
+/// Whether a client is the shell, which may use layer shell.
+pub fn is_shell(client: &Client) -> bool {
+    role(client) == ClientRole::Shell
+}
+
+/// Whether a client is the lock screen, which may lock the session.
+pub fn is_lock_screen(client: &Client) -> bool {
+    role(client) == ClientRole::LockScreen
 }
 
 /// Whether a surface has a buffer attached, that is, has drawn something.
@@ -120,9 +141,10 @@ impl State {
         let compositor_state = CompositorState::new::<Self>(dh);
         let xdg_shell_state = XdgShellState::new::<Self>(dh);
         // Layer shell and session lock let a client cover the screen and
-        // take input, so only the shell may see them.
+        // take input, so only the programs the compositor started may see
+        // them, and each only the one it needs.
         let layer_shell_state = WlrLayerShellState::new_with_filter::<Self, _>(dh, is_shell);
-        let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, is_shell);
+        let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, is_lock_screen);
         let shm_state = ShmState::new::<Self>(dh, vec![]);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(dh);
         let data_device_state = DataDeviceState::new::<Self>(dh);
@@ -206,6 +228,17 @@ impl State {
             state.size = Some((size.w.max(0) as u32, size.h.max(0) as u32).into());
         });
         surface.send_configure();
+    }
+
+    /// Locks the session at once, before any lock screen runs: apps and the
+    /// home screen leave the frame and stop getting input.
+    pub fn lock_now(&mut self) {
+        if !self.session.is_locked() {
+            tracing::info!("locking the session");
+            self.session.lock_now();
+            self.refresh_focus();
+            self.refresh_pointer_focus();
+        }
     }
 
     /// Notices when the lock screen went away without unlocking.
