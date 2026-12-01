@@ -1,6 +1,6 @@
 # 0007. Going home and switching apps
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-01
 
 ## Context
@@ -15,9 +15,9 @@ The shell draws the home screen. Something has to tell one about the other.
 
 ## Decision
 
-A bar along the bottom edge with two buttons, Home and Open apps. A swipe
-gesture may be added later on top of the same messages. The bar is not
-final until Edo confirms the navigation model.
+A bar along the bottom edge with two buttons, Home and Open apps, now; a
+swipe gesture is added later on top of the same messages. Edo chose this
+on 2026-12-01 over a gesture only or buttons only.
 
 - **One app on screen at a time.** The compositor keeps every open app in
   a list, most recently used first, and puts at most one of them in the
