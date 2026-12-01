@@ -317,9 +317,13 @@ impl WlrLayerShellHandler for State {
             .layers()
             .find(|layer| layer.layer_surface() == &surface)
             .cloned();
-        if let Some(layer) = layer {
-            layers.unmap_layer(&layer);
-        }
+        let Some(layer) = layer else { return };
+        layers.unmap_layer(&layer);
+        layers.arrange();
+        drop(layers);
+        // The space it reserved, such as the on-screen keyboard's, is free
+        // again, so apps get their full size back.
+        self.refit_apps();
     }
 }
 
