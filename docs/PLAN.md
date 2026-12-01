@@ -253,12 +253,12 @@ The OS must keep a user's data private from apps, networks, thieves and from us,
 
 ## Core apps
 
-The Zero-Trust suite already covers almost every core app: about 20 apps on a shared core, nearly all Flutter, including Phone, Contacts, Keyboard, Camera, Browser and Gallery ([repository list](https://api.github.com/users/EdoSag/repos?per_page=100&sort=updated)). Messages is in progress. Settings, Files and the Store are the only essentials with no code yet.
+The Zero-Trust suite already covers almost every core app: 23 Flutter apps on a shared core ([Zero-Trust-Core](https://github.com/EdoSag/Zero-Trust-Core)), including Phone, Messages, Contacts, Keyboard, Camera, Browser and Gallery. Settings, Files and the Store are the only essentials with no code yet.
 
 | Role | Zero-Trust app | Port work |
 | --- | --- | --- |
 | Dialer | Phone | Flutter UI carries over; call handling moves from Android's telephony APIs to our telephony service |
-| Messages (SMS) | In progress, not yet public | Design it against our telephony service from the start |
+| Messages (SMS) | Messages | Flutter UI carries over; SMS moves from Android's APIs to our telephony service |
 | Contacts | Contacts | Linux build; connect to the system contacts store |
 | Keyboard | Keyboard: native Kotlin, Java and C++ keyboard service forked from HeliBoard, plus a Flutter companion app | Rewrite the Android keyboard service as a Wayland input method. The C++ engines (whisper.cpp, llama.cpp) build for Linux; layouts, prediction and swipe decoding need porting from Kotlin and Java |
 | Camera | Camera: native Kotlin capture on CameraX (based on GrapheneOS Camera), Flutter vault and settings | Rewrite capture on libcamera; replace Android Keystore and Tink in the vault with our keystore; quality depends on each phone's camera support |
@@ -269,7 +269,18 @@ The Zero-Trust suite already covers almost every core app: about 20 apps on a sh
 | Optional store apps | Fitness, Meds, Time, Quests, Home, Family, Meet, Assist | Port after version one; Fitness needs a new data source if it reads Android's Health Connect |
 | Settings, Files, Store | New | Tauri or native Rust |
 
-Port work here is estimated from each app's type. Only the Keyboard and Camera repositories have been read.
+Checked on 2026-12-01 by building every app for Linux (Flutter 3.47.9) and launching it once under X11:
+
+- All 23 apps compile for Linux. Only Notes, Tasks, Contacts, Fitness and Doctor have a `linux/` folder; the rest need one generated. Contacts and Fitness need their Linux binary name fixed (it has spaces).
+- 20 reach their first screen. Tasks (`flutter_timezone`) and Fitness (`home_widget`) crash at start on a plugin with no Linux implementation.
+- No app uses Firebase, FCM or Google Play services in its Dart code. Fitness uses Play services only in its Android-only Wear OS bridge.
+- Every app has all its strings in Hebrew and lays out right to left. They default to English until the user picks a language; on BazeletOS they should follow the system language.
+- 17 apps require a Zero-Trust account before first use. Default apps must work without one ([ADR 0008](adr/0008-default-apps-without-an-account.md)).
+- The core keeps keys with `flutter_secure_storage`, which on Linux needs a Secret Service (libsecret); without an unlocked one the apps show a blank screen.
+- Plugins with no Linux implementation that several apps use: `home_widget`, `flutter_timezone`, `photo_manager`, `video_player`, `qr_code_scanner_plus`, `local_auth`.
+- Order to bring them over: Doctor first (no account, already has Linux CI) to prove the Flatpak pipeline, then Notes, then Calendar, Contacts and Tasks.
+
+Nothing past each app's first screen was tested, and nothing ran inside our compositor yet.
 
 - Each Flutter plugin the apps use needs a Linux implementation. Listing those plugins is the first porting task.
 - All of them ship as Flatpaks through the store, with no special privileges. If our own apps need a permission the sandbox cannot grant, the sandbox design is wrong.
@@ -283,7 +294,7 @@ Notes from the [Keyboard](https://github.com/EdoSag/Zero-Trust-Keyboard) and [Ca
 - The camera's metadata stripping, vault and scanner logic carry over; only capture and key storage are platform work.
 - The keyboard's "codes from SMS" and inserts from other Zero-Trust apps should go through the permission broker on our OS.
 
-Open question: which plugins the apps depend on, and whether `zero_trust_core` has any Android-only code.
+The core's only Android-only code is its sign-in handoff channel. Open question: how a local-only vault is unlocked and where its key is kept.
 
 ## Browser engine
 
@@ -443,6 +454,6 @@ First steps:
 - [x] Create the public repository with the licenses
 - [x] Desktop gate: lock screen, home screen and app launch in a window
 - [ ] Buy the development phone and two test SIMs
-- [ ] List the plugins the Zero-Trust apps use
+- [x] List the plugins the Zero-Trust apps use
 - [ ] Read NLnet Restack's guide and pick the January or March deadline
 - [ ] Email FUTO about a microgrant
