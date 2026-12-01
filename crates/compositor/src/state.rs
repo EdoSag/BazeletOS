@@ -82,6 +82,9 @@ pub struct State {
     pub seat: Seat<State>,
     /// Set when the mouse acts as a finger (`--touch`).
     pub mouse_as_finger: Option<MouseAsFinger>,
+    /// Set by the winit backend, whose touch events need fixing up: see
+    /// `touch_location` and `winit_touch_frame` in `input.rs`.
+    pub winit_touch: bool,
 }
 
 /// What rights a client's connection has.
@@ -187,6 +190,7 @@ impl State {
             data_device_state,
             seat,
             mouse_as_finger: mouse_as_finger.then(MouseAsFinger::default),
+            winit_touch: false,
         }
     }
 

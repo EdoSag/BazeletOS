@@ -101,16 +101,21 @@ impl State {
                 pointer.frame(self);
             }
             InputEvent::TouchDown { event } => {
-                if let Some(location) = self.screen_location::<I, _>(&event) {
+                if let Some(location) = self.touch_location::<I, _>(&event) {
                     self.touch_down(event.slot(), location, event.time_msec());
+                    self.winit_touch_frame();
                 }
             }
             InputEvent::TouchMotion { event } => {
-                if let Some(location) = self.screen_location::<I, _>(&event) {
+                if let Some(location) = self.touch_location::<I, _>(&event) {
                     self.touch_motion(event.slot(), location, event.time_msec());
+                    self.winit_touch_frame();
                 }
             }
-            InputEvent::TouchUp { event } => self.touch_up(event.slot(), event.time_msec()),
+            InputEvent::TouchUp { event } => {
+                self.touch_up(event.slot(), event.time_msec());
+                self.winit_touch_frame();
+            }
             InputEvent::TouchCancel { .. } => self.cancel_touches(),
             InputEvent::TouchFrame { .. } => self.touch_frame(),
             _ => {}
@@ -157,6 +162,35 @@ impl State {
         let output = self.output()?;
         let geometry = self.space.output_geometry(&output)?;
         Some(event.position_transformed(geometry.size) + geometry.loc.to_f64())
+    }
+
+    /// Where a touch from the backend is on the screen.
+    ///
+    /// Smithay 0.7's winit backend divides both touch coordinates by the
+    /// window's width, not x by the width and y by the height as it does for
+    /// the mouse. So for that backend y is scaled back by the width too.
+    fn touch_location<I: InputBackend, E: AbsolutePositionEvent<I>>(
+        &self,
+        event: &E,
+    ) -> Option<Point<f64, Logical>> {
+        if !self.winit_touch {
+            return self.screen_location::<I, _>(event);
+        }
+        let output = self.output()?;
+        let geometry = self.space.output_geometry(&output)?;
+        let width = geometry.size.w;
+        let on_output: Point<f64, Logical> =
+            (event.x_transformed(width), event.y_transformed(width)).into();
+        Some(on_output + geometry.loc.to_f64())
+    }
+
+    /// Smithay 0.7's winit backend never sends touch frame events, and
+    /// clients wait for a frame before acting on touch. So for that backend
+    /// every touch event is its own frame.
+    fn winit_touch_frame(&mut self) {
+        if self.winit_touch {
+            self.touch_frame();
+        }
     }
 
     /// Brings the clicked or touched app to the top and gives it the
