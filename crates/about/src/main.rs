@@ -1,13 +1,14 @@
 //! The About app: says what this system is.
 //!
 //! It is also the first ordinary app built on the system toolkit, so the
-//! home screen always has something to launch.
+//! home screen always has something to launch. Its text field is there to
+//! try the keyboard, in English and Hebrew, until real apps take text.
 
 use std::process::ExitCode;
 
 use i18n::{Locale, Text, tr, tr_name};
-use iced_core::Length;
-use iced_widget::{Space, button, column};
+use iced_core::{Length, alignment::Horizontal};
+use iced_widget::{Space, button, column, text_input};
 use ui::{
     Edge,
     runtime::{Action, Config, Element, FONT_BOLD, Kind, Program, Role},
@@ -16,10 +17,13 @@ use ui::{
 
 struct About {
     locale: Locale,
+    /// What was typed into the text field.
+    typed: String,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Message {
+    Typed(String),
     Close,
 }
 
@@ -53,6 +57,15 @@ impl Program for About {
                 Edge::Start,
                 label(tr(self.locale, Text::AboutBody)).size(16)
             ),
+            Space::new().height(20),
+            text_input(tr(self.locale, Text::TryTyping), &self.typed)
+                .on_input(Message::Typed)
+                .size(18)
+                .padding(12)
+                .align_x(match direction {
+                    ui::Direction::Ltr => Horizontal::Left,
+                    ui::Direction::Rtl => Horizontal::Right,
+                }),
             Space::new().height(Length::Fill),
             button(centered(label(tr(self.locale, Text::Close)).size(18)))
                 .width(Length::Fill)
@@ -66,6 +79,10 @@ impl Program for About {
 
     fn update(&mut self, message: Message) -> Vec<Action> {
         match message {
+            Message::Typed(typed) => {
+                self.typed = typed;
+                Vec::new()
+            }
             Message::Close => vec![Action::Exit],
         }
     }
@@ -74,6 +91,7 @@ impl Program for About {
 fn main() -> ExitCode {
     let about = About {
         locale: Locale::from_env(|name| std::env::var(name).ok()),
+        typed: String::new(),
     };
     let config = Config {
         kind: Kind::App,
