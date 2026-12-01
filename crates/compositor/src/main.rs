@@ -3,6 +3,9 @@
 //! For now it runs nested, as a window on a desktop. It starts locked,
 //! starts `authd`, the lock screen and the shell, and shows only the lock
 //! screen until `authd` grants an unlock.
+//!
+//! Arguments: `--shell <path>` runs a different shell program, and
+//! `--touch` makes the mouse act as a finger on a touch screen.
 
 mod backend;
 mod children;
@@ -10,6 +13,7 @@ mod handlers;
 mod input;
 mod session;
 mod state;
+mod touch;
 
 use std::{
     ffi::OsString,
@@ -142,7 +146,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,compositor=info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
-    let shell_program = shell_program()?;
+    let options = parse_args(std::env::args_os().skip(1))?;
+    let shell_program = match options.shell {
+        Some(path) => path,
+        None => std::env::current_exe()?.with_file_name(Path::new("shell")),
+    };
     let beside_us = |name: &str| -> std::io::Result<PathBuf> {
         Ok(std::env::current_exe()?.with_file_name(name))
     };
@@ -169,7 +177,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
 
-    let mut state = State::new(display.handle(), event_loop.get_signal(), socket_name);
+    let mut state = State::new(
+        display.handle(),
+        event_loop.get_signal(),
+        socket_name,
+        options.touch,
+    );
+    if options.touch {
+        tracing::info!("the mouse acts as a finger: hold the left button to touch");
+    }
     backend::init(&handle, &mut state)?;
     tracing::info!(socket = ?state.socket_name, "{} is running", branding::PRODUCT_NAME);
 
@@ -196,28 +212,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Reads the arguments after the program name: nothing, or `--shell <path>`
-/// to run a different shell program.
-fn parse_args<I: IntoIterator<Item = OsString>>(args: I) -> Result<Option<PathBuf>, String> {
-    let mut args = args.into_iter();
-    let shell = match args.next() {
-        None => return Ok(None),
-        Some(flag) if flag == "--shell" => args.next().ok_or("--shell needs a path")?,
-        Some(other) => return Err(format!("unknown argument: {}", other.display())),
-    };
-    match args.next() {
-        Some(extra) => Err(format!("unexpected argument: {}", extra.display())),
-        None => Ok(Some(shell.into())),
-    }
+/// What the command line asked for.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Options {
+    /// A different shell program to run.
+    shell: Option<PathBuf>,
+    /// The mouse acts as a finger, and clients get no pointer.
+    touch: bool,
 }
 
-/// Finds the shell program: the one named on the command line, or the
-/// `shell` binary next to this one.
-fn shell_program() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    if let Some(path) = parse_args(std::env::args_os().skip(1))? {
-        return Ok(path);
+/// Reads the arguments after the program name: `--shell <path>` and
+/// `--touch`, in any order, each at most once.
+fn parse_args<I: IntoIterator<Item = OsString>>(args: I) -> Result<Options, String> {
+    let mut options = Options::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--shell" && options.shell.is_none() {
+            options.shell = Some(args.next().ok_or("--shell needs a path")?.into());
+        } else if arg == "--touch" && !options.touch {
+            options.touch = true;
+        } else {
+            return Err(format!("unexpected argument: {}", arg.display()));
+        }
     }
-    Ok(std::env::current_exe()?.with_file_name(Path::new("shell")))
+    Ok(options)
 }
 
 #[cfg(test)]
@@ -229,15 +247,37 @@ mod tests {
     }
 
     #[test]
-    fn no_arguments_means_the_default_shell() {
-        assert_eq!(parse_args(args(&[])), Ok(None));
+    fn no_arguments_means_the_defaults() {
+        assert_eq!(parse_args(args(&[])), Ok(Options::default()));
     }
 
     #[test]
     fn a_shell_can_be_named() {
         assert_eq!(
             parse_args(args(&["--shell", "/opt/shell"])),
-            Ok(Some(PathBuf::from("/opt/shell")))
+            Ok(Options {
+                shell: Some(PathBuf::from("/opt/shell")),
+                touch: false,
+            })
+        );
+    }
+
+    #[test]
+    fn touch_can_be_asked_for_in_any_order() {
+        let both = Options {
+            shell: Some(PathBuf::from("/opt/shell")),
+            touch: true,
+        };
+        assert_eq!(
+            parse_args(args(&["--touch", "--shell", "/opt/shell"])),
+            Ok(both)
+        );
+        assert_eq!(
+            parse_args(args(&["--shell", "/opt/shell", "--touch"])),
+            Ok(Options {
+                shell: Some(PathBuf::from("/opt/shell")),
+                touch: true,
+            })
         );
     }
 
@@ -246,5 +286,7 @@ mod tests {
         assert!(parse_args(args(&["--shell"])).is_err());
         assert!(parse_args(args(&["--other"])).is_err());
         assert!(parse_args(args(&["--shell", "a", "b"])).is_err());
+        assert!(parse_args(args(&["--touch", "--touch"])).is_err());
+        assert!(parse_args(args(&["--shell", "a", "--shell", "b"])).is_err());
     }
 }

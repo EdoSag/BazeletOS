@@ -3,13 +3,13 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, ButtonState, Event, InputBackend, InputEvent, KeyState,
-        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
     input::{
         keyboard::{FilterResult, Keysym},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
-    utils::SERIAL_COUNTER,
+    utils::{Logical, Point, SERIAL_COUNTER},
 };
 
 use crate::state::State;
@@ -26,11 +26,15 @@ impl State {
         match event {
             InputEvent::Keyboard { event } => self.on_key::<I>(event),
             InputEvent::PointerMotionAbsolute { event } => {
-                let Some(output) = self.output() else { return };
-                let Some(geometry) = self.space.output_geometry(&output) else {
+                let Some(location) = self.screen_location::<I, _>(&event) else {
                     return;
                 };
-                let location = event.position_transformed(geometry.size) + geometry.loc.to_f64();
+                if let Some(mouse) = &mut self.mouse_as_finger {
+                    if let Some(finger) = mouse.moved(location) {
+                        self.mouse_finger(finger, event.time_msec());
+                    }
+                    return;
+                }
                 let under = self.surface_under(location);
                 let Some(pointer) = self.seat.get_pointer() else {
                     return;
@@ -47,6 +51,13 @@ impl State {
                 pointer.frame(self);
             }
             InputEvent::PointerButton { event } => {
+                if let Some(mouse) = &mut self.mouse_as_finger {
+                    let pressed = event.state() == ButtonState::Pressed;
+                    if let Some(finger) = mouse.button(event.button_code(), pressed) {
+                        self.mouse_finger(finger, event.time_msec());
+                    }
+                    return;
+                }
                 let Some(pointer) = self.seat.get_pointer() else {
                     return;
                 };
@@ -55,7 +66,8 @@ impl State {
                     // did not move, so look again at what is under it. The
                     // click must go to the surface the user can see.
                     self.refresh_pointer_focus();
-                    self.raise_window_under_pointer();
+                    let location = pointer.current_location();
+                    self.raise_window_at(location);
                 }
                 pointer.button(
                     self,
@@ -88,6 +100,19 @@ impl State {
                 pointer.axis(self, frame);
                 pointer.frame(self);
             }
+            InputEvent::TouchDown { event } => {
+                if let Some(location) = self.screen_location::<I, _>(&event) {
+                    self.touch_down(event.slot(), location, event.time_msec());
+                }
+            }
+            InputEvent::TouchMotion { event } => {
+                if let Some(location) = self.screen_location::<I, _>(&event) {
+                    self.touch_motion(event.slot(), location, event.time_msec());
+                }
+            }
+            InputEvent::TouchUp { event } => self.touch_up(event.slot(), event.time_msec()),
+            InputEvent::TouchCancel { .. } => self.cancel_touches(),
+            InputEvent::TouchFrame { .. } => self.touch_frame(),
             _ => {}
         }
     }
@@ -124,15 +149,23 @@ impl State {
         }
     }
 
-    /// Brings the clicked app to the top and gives it the keyboard.
-    fn raise_window_under_pointer(&mut self) {
+    /// Where an absolute position from the backend is on the screen.
+    fn screen_location<I: InputBackend, E: AbsolutePositionEvent<I>>(
+        &self,
+        event: &E,
+    ) -> Option<Point<f64, Logical>> {
+        let output = self.output()?;
+        let geometry = self.space.output_geometry(&output)?;
+        Some(event.position_transformed(geometry.size) + geometry.loc.to_f64())
+    }
+
+    /// Brings the clicked or touched app to the top and gives it the
+    /// keyboard.
+    pub fn raise_window_at(&mut self, location: Point<f64, Logical>) {
         if self.session.is_locked() {
             return;
         }
-        let Some(pointer) = self.seat.get_pointer() else {
-            return;
-        };
-        if let Some((window, _)) = self.space.element_under(pointer.current_location()) {
+        if let Some((window, _)) = self.space.element_under(location) {
             let window = window.clone();
             self.space.raise_element(&window, true);
             for window in self.space.elements() {
