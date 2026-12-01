@@ -5,7 +5,7 @@
 
 use control::AppEntry;
 use i18n::{Text, isolate_unknown, messages, tr};
-use iced_core::{Alignment, Background, Border, Color, Length, Theme};
+use iced_core::{Alignment, Background, Border, Color, Length, Padding, Theme};
 use iced_widget::{Column, Space, button, column, container, scrollable};
 use ui::{
     Edge, Element, Insets,
@@ -217,7 +217,14 @@ pub fn home(model: &Model) -> Element<'_, Message> {
             }),
         );
     }
-    content.padding(MARGIN).into()
+    // The bar covers the bottom of the screen, so the content stops above
+    // it: the last row of a long list can still be scrolled into view.
+    content
+        .padding(Padding {
+            bottom: MARGIN + ui::runtime::BAR_HEIGHT as f32,
+            ..Padding::new(MARGIN)
+        })
+        .into()
 }
 
 #[cfg(test)]
@@ -225,6 +232,8 @@ mod tests {
     use std::path::PathBuf;
 
     use i18n::Locale;
+
+    use iced_core::mouse;
 
     use super::*;
     use crate::apps::App;
@@ -425,6 +434,37 @@ mod tests {
                 "{locale:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_last_open_app_can_be_reached_above_the_bar() {
+        // Enough apps to need scrolling. Scroll the list as far down as it
+        // goes, then tap just above the bar: that must be the last app.
+        let mut model = model(Locale::En);
+        model.screen = Screen::OpenApps;
+        model.set_open(
+            (1..=20)
+                .map(|id| AppEntry {
+                    id,
+                    shown: false,
+                    title: format!("App {id}"),
+                })
+                .collect(),
+        );
+        let x = MARGIN + 40.0;
+        let over_list = mouse::Cursor::Available(iced_core::Point::new(x, 400.0));
+        let scroll = (
+            iced_core::Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -5000.0 },
+            }),
+            over_list,
+        );
+        let above_bar = SIZE.1 as f32 - ui::runtime::BAR_HEIGHT as f32 - MARGIN - 20.0;
+        let mut input = vec![scroll];
+        input.extend(ui::runtime::tap(iced_core::Point::new(x, above_bar)));
+        let mut renderer = ui::runtime::renderer();
+        let messages = ui::runtime::feed(&mut renderer, home(&model), SIZE, &input);
+        assert_eq!(messages.last(), Some(&Message::Switch(20)), "{messages:?}");
     }
 
     #[test]
