@@ -1,14 +1,17 @@
 //! Runs a program's screens as Wayland surfaces.
 //!
 //! The toolkit (iced) lays out and draws each screen in software, and this
-//! module shows the result on a Wayland surface and feeds pointer input back.
+//! module shows the result on a Wayland surface and feeds pointer and touch
+//! input back.
 //! It exists because the toolkit's own window code cannot create the two
 //! kinds of surface the system shell needs: a session lock surface and a
 //! layer surface.
 //!
-//! Limits, to be lifted as later milestones need them: one output, no touch
-//! input, only the few keys in [`Key`] from the keyboard, and every frame is
-//! drawn in full.
+//! Touch reaches screens as the toolkit's own touch events, so buttons react
+//! to a tap and scrollable lists follow a dragging finger.
+//!
+//! Limits, to be lifted as later milestones need them: one output, only the
+//! few keys in [`Key`] from the keyboard, and every frame is drawn in full.
 
 use std::{borrow::Cow, os::fd::OwnedFd, time::Duration};
 
@@ -20,6 +23,8 @@ use iced_core::{
     window,
 };
 use iced_runtime::{UserInterface, user_interface::Cache};
+
+use crate::fingers::Fingers;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_dispatch2, delegate_registry,
@@ -38,6 +43,7 @@ use smithay_client_toolkit::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
+        touch::TouchHandler,
     },
     session_lock::{
         SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
@@ -61,7 +67,7 @@ use wayland_client::{
     globals::registry_queue_init,
     protocol::{
         wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer, wl_seat::WlSeat,
-        wl_shm, wl_surface::WlSurface,
+        wl_shm, wl_surface::WlSurface, wl_touch::WlTouch,
     },
 };
 
@@ -135,6 +141,101 @@ pub fn render<M>(
     draw(&mut interface, renderer, theme, mouse::Cursor::Unavailable);
     drop(interface);
     screenshot(renderer, theme, size, scale)
+}
+
+/// One input event and where the pointer or finger was when it happened.
+pub type Input = (Event, mouse::Cursor);
+
+/// Gives a screen's widgets each event with its own cursor, collecting the
+/// messages they produce.
+///
+/// Events are applied one at a time because a quick tap can arrive as a
+/// press and a lift in one batch, and each must be checked against where
+/// the finger was at that moment.
+fn apply<M>(
+    interface: &mut UserInterface<'_, M, Theme, Renderer>,
+    renderer: &mut Renderer,
+    input: &[Input],
+    messages: &mut Vec<M>,
+) {
+    for (event, cursor) in input {
+        let _ = interface.update(
+            std::slice::from_ref(event),
+            *cursor,
+            renderer,
+            &mut clipboard::Null,
+            messages,
+        );
+    }
+}
+
+/// Feeds input to a screen without any display and returns the messages
+/// it produced. This is what the runtime does with real input, and what
+/// tests use to tap and drag on a screen.
+pub fn feed<M>(
+    renderer: &mut Renderer,
+    element: Element<'_, M>,
+    size: (u32, u32),
+    input: &[Input],
+) -> Vec<M> {
+    let mut interface = UserInterface::build(
+        element,
+        Size::new(size.0 as f32, size.1 as f32),
+        Cache::default(),
+        renderer,
+    );
+    let mut messages = Vec::new();
+    apply(&mut interface, renderer, input, &mut messages);
+    messages
+}
+
+fn finger_event(event: iced_core::touch::Event, position: Point) -> Input {
+    (Event::Touch(event), mouse::Cursor::Available(position))
+}
+
+/// One finger tapping at `point`, as `wl_touch` delivers it.
+pub fn tap(point: Point) -> Vec<Input> {
+    let id = iced_core::touch::Finger(0);
+    vec![
+        finger_event(
+            iced_core::touch::Event::FingerPressed {
+                id,
+                position: point,
+            },
+            point,
+        ),
+        finger_event(
+            iced_core::touch::Event::FingerLifted {
+                id,
+                position: point,
+            },
+            point,
+        ),
+    ]
+}
+
+/// One finger pressing at `from`, moving to `to` in `steps` even steps,
+/// and lifting there.
+pub fn drag(from: Point, to: Point, steps: u32) -> Vec<Input> {
+    let id = iced_core::touch::Finger(0);
+    let steps = steps.max(1);
+    let mut input = vec![finger_event(
+        iced_core::touch::Event::FingerPressed { id, position: from },
+        from,
+    )];
+    for step in 1..=steps {
+        let t = step as f32 / steps as f32;
+        let position = Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+        input.push(finger_event(
+            iced_core::touch::Event::FingerMoved { id, position },
+            position,
+        ));
+    }
+    input.push(finger_event(
+        iced_core::touch::Event::FingerLifted { id, position: to },
+        to,
+    ));
+    input
 }
 
 fn draw<M>(
@@ -303,6 +404,8 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
         lock_manager: SessionLockState::new(&globals, &qh),
         lock: None,
         pointer: None,
+        touch: None,
+        fingers: Fingers::default(),
         keyboard: None,
         pending: Vec::new(),
         views: Vec::new(),
@@ -396,8 +499,9 @@ struct View {
     size: (u32, u32),
     scale: u32,
     cache: Cache,
+    /// Where the pointer or a finger is, for drawing hover and press states.
     cursor: mouse::Cursor,
-    events: Vec<Event>,
+    events: Vec<Input>,
     dirty: bool,
     /// A frame was shown and the compositor has not yet asked for the next.
     waiting_for_frame: bool,
@@ -449,6 +553,9 @@ struct Runtime<P: Program> {
     /// The session lock, while this program holds it.
     lock: Option<SessionLock>,
     pointer: Option<WlPointer>,
+    touch: Option<WlTouch>,
+    /// The fingers on this program's surfaces.
+    fingers: Fingers<WlSurface>,
     keyboard: Option<WlKeyboard>,
     /// Actions asked for outside a pointer event, applied on the next pump.
     pending: Vec<Action>,
@@ -512,13 +619,7 @@ impl<P: Program + 'static> Runtime<P> {
                 std::mem::take(&mut view.cache),
                 &mut self.renderer,
             );
-            let _ = interface.update(
-                &events,
-                view.cursor,
-                &mut self.renderer,
-                &mut clipboard::Null,
-                &mut messages,
-            );
+            apply(&mut interface, &mut self.renderer, &events, &mut messages);
             view.cache = interface.into_cache();
             // Hover and press states change how widgets look.
             view.dirty = true;
@@ -656,6 +757,9 @@ impl<P: Program + 'static> SeatHandler for Runtime<P> {
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
         }
+        if capability == Capability::Touch && self.touch.is_none() {
+            self.touch = self.seats.get_touch(qh, &seat).ok();
+        }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok();
         }
@@ -672,6 +776,12 @@ impl<P: Program + 'static> SeatHandler for Runtime<P> {
             && let Some(pointer) = self.pointer.take()
         {
             pointer.release();
+        }
+        if capability == Capability::Touch
+            && let Some(touch) = self.touch.take()
+        {
+            touch.release();
+            self.lose_fingers();
         }
         if capability == Capability::Keyboard
             && let Some(keyboard) = self.keyboard.take()
@@ -709,40 +819,137 @@ impl<P: Program + 'static> PointerHandler for Runtime<P> {
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                     view.cursor = mouse::Cursor::Available(position);
-                    view.events
-                        .push(Event::Mouse(mouse::Event::CursorMoved { position }));
+                    view.events.push((
+                        Event::Mouse(mouse::Event::CursorMoved { position }),
+                        view.cursor,
+                    ));
                 }
                 PointerEventKind::Leave { .. } => {
                     view.cursor = mouse::Cursor::Unavailable;
-                    view.events.push(Event::Mouse(mouse::Event::CursorLeft));
+                    view.events
+                        .push((Event::Mouse(mouse::Event::CursorLeft), view.cursor));
                 }
                 PointerEventKind::Press { button, .. } => {
                     view.cursor = mouse::Cursor::Available(position);
-                    view.events
-                        .push(Event::Mouse(mouse::Event::ButtonPressed(mouse_button(
-                            button,
-                        ))));
+                    view.events.push((
+                        Event::Mouse(mouse::Event::ButtonPressed(mouse_button(button))),
+                        view.cursor,
+                    ));
                 }
                 PointerEventKind::Release { button, .. } => {
-                    view.events
-                        .push(Event::Mouse(mouse::Event::ButtonReleased(mouse_button(
-                            button,
-                        ))));
+                    view.events.push((
+                        Event::Mouse(mouse::Event::ButtonReleased(mouse_button(button))),
+                        view.cursor,
+                    ));
                 }
                 PointerEventKind::Axis {
                     horizontal,
                     vertical,
                     ..
                 } => {
-                    view.events.push(Event::Mouse(mouse::Event::WheelScrolled {
-                        delta: mouse::ScrollDelta::Pixels {
-                            x: -horizontal.absolute as f32,
-                            y: -vertical.absolute as f32,
-                        },
-                    }));
+                    view.events.push((
+                        Event::Mouse(mouse::Event::WheelScrolled {
+                            delta: mouse::ScrollDelta::Pixels {
+                                x: -horizontal.absolute as f32,
+                                y: -vertical.absolute as f32,
+                            },
+                        }),
+                        view.cursor,
+                    ));
                 }
             }
         }
+    }
+}
+
+impl<P: Program + 'static> Runtime<P> {
+    /// Queues a finger event for the screen it belongs to. While a finger
+    /// is down its position is the cursor, so the screen draws the pressed
+    /// state; once the last finger leaves, nothing is hovered.
+    fn queue_finger(&mut self, routed: Option<(WlSurface, iced_core::touch::Event, Point)>) {
+        let Some((surface, event, position)) = routed else {
+            return;
+        };
+        let still_touched = self.fingers.any_on(&surface);
+        let Some(view) = self.view_mut(&surface) else {
+            return;
+        };
+        let (input, cursor) = finger_event(event, position);
+        view.events.push((input, cursor));
+        view.cursor = if still_touched {
+            cursor
+        } else {
+            mouse::Cursor::Unavailable
+        };
+    }
+
+    /// Every finger is gone without being lifted: nothing pressed fires.
+    fn lose_fingers(&mut self) {
+        for routed in self.fingers.cancel() {
+            self.queue_finger(Some(routed));
+        }
+    }
+}
+
+impl<P: Program + 'static> TouchHandler for Runtime<P> {
+    fn down(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlTouch,
+        _serial: u32,
+        _time: u32,
+        surface: WlSurface,
+        id: i32,
+        position: (f64, f64),
+    ) {
+        let position = Point::new(position.0 as f32, position.1 as f32);
+        let routed = self.fingers.down(id, surface, position);
+        self.queue_finger(Some(routed));
+    }
+
+    fn up(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlTouch,
+        _serial: u32,
+        _time: u32,
+        id: i32,
+    ) {
+        let routed = self.fingers.up(id);
+        self.queue_finger(routed);
+    }
+
+    fn motion(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlTouch,
+        _time: u32,
+        id: i32,
+        position: (f64, f64),
+    ) {
+        let position = Point::new(position.0 as f32, position.1 as f32);
+        let routed = self.fingers.motion(id, position);
+        self.queue_finger(routed);
+    }
+
+    fn shape(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlTouch,
+        _: i32,
+        _: f64,
+        _: f64,
+    ) {
+    }
+
+    fn orientation(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: i32, _: f64) {}
+
+    fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch) {
+        self.lose_fingers();
     }
 }
 
@@ -912,7 +1119,104 @@ delegate_dispatch2!(@<P: Program + 'static> Runtime<P>);
 
 #[cfg(test)]
 mod tests {
-    use super::Key;
+    use iced_core::{Length, Point, widget::operation::scrollable::AbsoluteOffset};
+    use iced_widget::{Column, Space, button, container, scrollable, text};
+
+    use super::{Element, Key, drag, feed, renderer, tap};
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Message {
+        Pressed,
+        Scrolled(AbsoluteOffset),
+    }
+
+    const SIZE: (u32, u32) = (200, 200);
+
+    /// A 100 by 100 button in the top-left corner of the screen.
+    fn one_button<'a>() -> Element<'a, Message> {
+        container(
+            button(text("Go"))
+                .width(100)
+                .height(100)
+                .on_press(Message::Pressed),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+
+    #[test]
+    fn a_tap_presses_a_button() {
+        let mut renderer = renderer();
+        let messages = feed(
+            &mut renderer,
+            one_button(),
+            SIZE,
+            &tap(Point::new(50.0, 50.0)),
+        );
+        assert_eq!(messages, vec![Message::Pressed]);
+    }
+
+    #[test]
+    fn a_tap_beside_a_button_does_nothing() {
+        let mut renderer = renderer();
+        let messages = feed(
+            &mut renderer,
+            one_button(),
+            SIZE,
+            &tap(Point::new(150.0, 150.0)),
+        );
+        assert!(messages.is_empty());
+    }
+
+    #[test]
+    fn sliding_off_a_button_before_lifting_does_not_press_it() {
+        let mut renderer = renderer();
+        let input = drag(Point::new(50.0, 50.0), Point::new(150.0, 150.0), 4);
+        let messages = feed(&mut renderer, one_button(), SIZE, &input);
+        assert!(messages.is_empty());
+    }
+
+    #[test]
+    fn a_lost_finger_does_not_press_a_button() {
+        let mut renderer = renderer();
+        let mut input = tap(Point::new(50.0, 50.0));
+        // Replace the lift with a loss, as when the session locks mid-tap.
+        let (
+            iced_core::Event::Touch(iced_core::touch::Event::FingerLifted { id, position }),
+            cursor,
+        ) = input[1]
+        else {
+            panic!("a tap ends with a lift");
+        };
+        input[1] = (
+            iced_core::Event::Touch(iced_core::touch::Event::FingerLost { id, position }),
+            cursor,
+        );
+        input.extend([(
+            iced_core::Event::Touch(iced_core::touch::Event::FingerLifted { id, position }),
+            cursor,
+        )]);
+        let messages = feed(&mut renderer, one_button(), SIZE, &input);
+        assert!(messages.is_empty(), "{messages:?}");
+    }
+
+    #[test]
+    fn dragging_a_finger_up_scrolls_a_list_down() {
+        let long_list = Column::with_children((0..20).map(|_| Space::new().height(50).into()));
+        let list: Element<'_, Message> = scrollable(long_list)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .on_scroll(|viewport| Message::Scrolled(viewport.absolute_offset()))
+            .into();
+        let mut renderer = renderer();
+        let input = drag(Point::new(100.0, 150.0), Point::new(100.0, 50.0), 5);
+        let messages = feed(&mut renderer, list, SIZE, &input);
+        let Some(Message::Scrolled(offset)) = messages.last() else {
+            panic!("the list did not scroll: {messages:?}");
+        };
+        assert!((offset.y - 100.0).abs() < 1.0, "scrolled to {offset:?}");
+    }
 
     #[test]
     fn keypad_keys() {
