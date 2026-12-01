@@ -328,14 +328,20 @@ impl ShellNotice {
     }
 }
 
-/// A window title made safe to send: control characters such as newlines
-/// and tabs become spaces, and the text is cut to at most `max_bytes` at a
-/// character boundary. Bidi formatting characters are kept; whoever shows
-/// the title must isolate it so they cannot reorder the text around it.
+/// A window title made safe to send and show: control characters such as
+/// newlines and tabs become spaces, the bidi embedding, override and
+/// isolate characters are dropped, and the text is cut to at most
+/// `max_bytes` at a character boundary. Without those bidi characters a
+/// title cannot break out of the isolation the shell wraps it in, nor
+/// reorder the text around it.
 #[must_use]
 pub fn safe_title(title: &str, max_bytes: usize) -> String {
     let mut safe = String::with_capacity(max_bytes.min(title.len()));
     for c in title.chars() {
+        let bidi_control = matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if bidi_control {
+            continue;
+        }
         let c = if c.is_control() { ' ' } else { c };
         if safe.len() + c.len_utf8() > max_bytes {
             break;
@@ -591,6 +597,12 @@ mod tests {
         assert_eq!(safe_title("אבג", 5), "אב");
         assert_eq!(safe_title("abc", 3), "abc");
         assert_eq!(safe_title("abc", 0), "");
+    }
+
+    #[test]
+    fn titles_cannot_carry_bidi_overrides_or_isolates() {
+        let title = "a\u{202e}b\u{2069}c\u{2066}d\u{200f}e";
+        assert_eq!(safe_title(title, 64), "abcd\u{200f}e", "marks are kept");
     }
 
     #[test]
