@@ -107,6 +107,11 @@ impl Supervised {
         }
     }
 
+    /// The current run, if the program is running.
+    pub fn generation(&self) -> Option<u64> {
+        self.child.is_some().then_some(self.generation)
+    }
+
     /// Whether `generation` is the current run.
     pub fn is_current(&self, generation: u64) -> bool {
         self.child.is_some() && generation == self.generation

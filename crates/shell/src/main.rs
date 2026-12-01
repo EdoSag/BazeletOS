@@ -42,7 +42,7 @@ impl Program for Shell {
             Effect::None => {}
             Effect::Lock => {
                 let sent = self.control.as_ref().is_some_and(|control| {
-                    control::send(control, ShellRequest::Lock.encode()).is_ok()
+                    control::send(control, &ShellRequest::Lock.encode()).is_ok()
                 });
                 if !sent {
                     eprintln!("could not ask the compositor to lock");
