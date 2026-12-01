@@ -1,0 +1,23 @@
+[package]
+name = "keyboard"
+description = "The on-screen keyboard."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+branding.workspace = true
+control.workspace = true
+i18n.workspace = true
+ui.workspace = true
+iced_core = "0.14.0"
+# Icons for keys the font has no symbol for are drawn on a canvas.
+iced_tiny_skia = { version = "0.14.1", default-features = false, features = ["wayland", "geometry"] }
+iced_widget = { version = "0.14.2", features = ["canvas"] }
+serde_json = "1"
+
+[lints]
+workspace = true
