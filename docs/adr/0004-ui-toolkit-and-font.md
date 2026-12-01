@@ -49,6 +49,12 @@ Use iced for layout, widgets, text and drawing, and our own small runtime
   the shell is usable on a phone.
   (Update, issue #5: the runtime now handles touch as the toolkit's own
   touch events. Keyboard and text input are still missing.)
+  (Update, issue #7: hardware keys now reach the screen that has the
+  keyboard as the toolkit's keyboard events, with repeat, so text fields
+  work with a hardware keyboard in English and Hebrew. Still missing: an
+  input method and on-screen keyboard, and a correct cursor in
+  right-to-left text: iced 0.14 draws the text field cursor as if the text
+  ran left to right.)
 - We depend on iced's lower-level crates (`iced_core`, `iced_runtime`,
   `iced_widget`, `iced_tiny_skia`) instead of the `iced` crate. Their API
   may change between releases with less notice.

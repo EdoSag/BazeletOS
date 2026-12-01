@@ -10,8 +10,13 @@
 //! Touch reaches screens as the toolkit's own touch events, so buttons react
 //! to a tap and scrollable lists follow a dragging finger.
 //!
-//! Limits, to be lifted as later milestones need them: one output, only the
-//! few keys in [`Key`] from the keyboard, and every frame is drawn in full.
+//! Keys reach the screen that has the keyboard as the toolkit's keyboard
+//! events, so text fields can be typed into; held keys repeat. A program
+//! also gets the few keys in [`Key`] through [`Program::key`], for the PIN
+//! keypad.
+//!
+//! Limits, to be lifted as later milestones need them: one output, no input
+//! method (so no on-screen keyboard yet), and every frame is drawn in full.
 
 use std::{borrow::Cow, os::fd::OwnedFd, time::Duration};
 
@@ -24,14 +29,17 @@ use iced_core::{
 };
 use iced_runtime::{UserInterface, user_interface::Cache};
 
-use crate::fingers::Fingers;
+use crate::{
+    fingers::Fingers,
+    keys::{self, Press},
+};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::{
         calloop::{
-            EventLoop, Interest, Mode, PostAction,
+            EventLoop, Interest, LoopHandle, Mode, PostAction,
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
@@ -394,6 +402,7 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
     let qh: QueueHandle<Runtime<P>> = queue.handle();
 
     let shm = Shm::bind(&globals, &qh)?;
+    let mut event_loop: EventLoop<'static, Runtime<P>> = EventLoop::try_new()?;
     let mut runtime = Runtime {
         program,
         theme: theme(),
@@ -413,6 +422,9 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
         touch: None,
         fingers: Fingers::default(),
         keyboard: None,
+        keyboard_focus: None,
+        modifiers: iced_core::keyboard::Modifiers::empty(),
+        loop_handle: event_loop.handle(),
         pending: Vec::new(),
         views: Vec::new(),
         exit: false,
@@ -471,7 +483,6 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
         }
     }
 
-    let mut event_loop: EventLoop<'static, Runtime<P>> = EventLoop::try_new()?;
     WaylandSource::new(connection.clone(), queue).insert(event_loop.handle())?;
     if let Some(fd) = config.watch {
         event_loop.handle().insert_source(
@@ -578,6 +589,12 @@ struct Runtime<P: Program> {
     /// The fingers on this program's surfaces.
     fingers: Fingers<WlSurface>,
     keyboard: Option<WlKeyboard>,
+    /// The surface that has the keyboard, if it is one of ours.
+    keyboard_focus: Option<WlSurface>,
+    /// The modifier keys held down.
+    modifiers: iced_core::keyboard::Modifiers,
+    /// For key repeat, which runs on the event loop.
+    loop_handle: LoopHandle<'static, Runtime<P>>,
     /// Actions asked for outside a pointer event, applied on the next pump.
     pending: Vec<Action>,
 
@@ -782,7 +799,16 @@ impl<P: Program + 'static> SeatHandler for Runtime<P> {
             self.touch = self.seats.get_touch(qh, &seat).ok();
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok();
+            self.keyboard = self
+                .seats
+                .get_keyboard_with_repeat(
+                    qh,
+                    &seat,
+                    None,
+                    self.loop_handle.clone(),
+                    Box::new(|runtime, _, event| runtime.on_key(Press::Repeat, &event)),
+                )
+                .ok();
         }
     }
 
@@ -975,13 +1001,34 @@ impl<P: Program + 'static> TouchHandler for Runtime<P> {
 }
 
 impl<P: Program + 'static> Runtime<P> {
-    fn on_key(&mut self, event: &KeyEvent) {
-        let Some(key) = Key::from_keysym(event.keysym.raw()) else {
+    fn on_key(&mut self, press: Press, event: &KeyEvent) {
+        self.queue_key(keys::key_event(
+            press,
+            event.raw_code,
+            event.keysym,
+            event.utf8.as_deref(),
+            self.modifiers,
+        ));
+        // The keypad takes a digit once per press: holding a key must not
+        // type the same digit of a PIN again.
+        if press == Press::Down
+            && let Some(key) = Key::from_keysym(event.keysym.raw())
+        {
+            let actions = self.program.key(key);
+            self.pending.extend(actions);
+            self.mark_all_dirty();
+        }
+    }
+
+    /// Gives a keyboard event to the screen that has the keyboard.
+    fn queue_key(&mut self, event: iced_core::keyboard::Event) {
+        let Some(surface) = self.keyboard_focus.clone() else {
             return;
         };
-        let actions = self.program.key(key);
-        self.pending.extend(actions);
-        self.mark_all_dirty();
+        if let Some(view) = self.view_mut(&surface) {
+            let cursor = view.cursor;
+            view.events.push((Event::Keyboard(event), cursor));
+        }
     }
 }
 
@@ -991,11 +1038,12 @@ impl<P: Program + 'static> KeyboardHandler for Runtime<P> {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
-        _: &WlSurface,
+        surface: &WlSurface,
         _: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
+        self.keyboard_focus = Some(surface.clone());
     }
 
     fn leave(
@@ -1003,9 +1051,17 @@ impl<P: Program + 'static> KeyboardHandler for Runtime<P> {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
-        _: &WlSurface,
+        surface: &WlSurface,
         _: u32,
     ) {
+        // Modifiers held while the keyboard leaves must not stay held for
+        // the screen it left.
+        self.queue_key(iced_core::keyboard::Event::ModifiersChanged(
+            iced_core::keyboard::Modifiers::empty(),
+        ));
+        if self.keyboard_focus.as_ref() == Some(surface) {
+            self.keyboard_focus = None;
+        }
     }
 
     fn press_key(
@@ -1016,7 +1072,7 @@ impl<P: Program + 'static> KeyboardHandler for Runtime<P> {
         _: u32,
         event: KeyEvent,
     ) {
-        self.on_key(&event);
+        self.on_key(Press::Down, &event);
     }
 
     fn repeat_key(
@@ -1025,9 +1081,11 @@ impl<P: Program + 'static> KeyboardHandler for Runtime<P> {
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
         _: u32,
-        _: KeyEvent,
+        event: KeyEvent,
     ) {
-        // A held key does not type the same digit again.
+        // Only from compositors that send repeats themselves; otherwise
+        // the repeat timer on the event loop calls `on_key`.
+        self.on_key(Press::Repeat, &event);
     }
 
     fn release_key(
@@ -1036,8 +1094,9 @@ impl<P: Program + 'static> KeyboardHandler for Runtime<P> {
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
         _: u32,
-        _: KeyEvent,
+        event: KeyEvent,
     ) {
+        self.on_key(Press::Up, &event);
     }
 
     fn update_modifiers(
@@ -1046,10 +1105,17 @@ impl<P: Program + 'static> KeyboardHandler for Runtime<P> {
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
         _: u32,
-        _: Modifiers,
+        modifiers: Modifiers,
         _: RawModifiers,
         _: u32,
     ) {
+        self.modifiers = keys::modifiers(
+            modifiers.ctrl,
+            modifiers.alt,
+            modifiers.shift,
+            modifiers.logo,
+        );
+        self.queue_key(iced_core::keyboard::Event::ModifiersChanged(self.modifiers));
     }
 }
 
@@ -1143,12 +1209,16 @@ mod tests {
     use iced_core::{Length, Point, widget::operation::scrollable::AbsoluteOffset};
     use iced_widget::{Column, Space, button, container, scrollable, text};
 
+    use smithay_client_toolkit::seat::keyboard::Keysym;
+
     use super::{Element, Key, drag, feed, renderer, tap};
+    use crate::keys::{self, Press};
 
     #[derive(Debug, Clone, PartialEq)]
     enum Message {
         Pressed,
         Scrolled(AbsoluteOffset),
+        Typed(String),
     }
 
     const SIZE: (u32, u32) = (200, 200);
@@ -1237,6 +1307,55 @@ mod tests {
             panic!("the list did not scroll: {messages:?}");
         };
         assert!((offset.y - 100.0).abs() < 1.0, "scrolled to {offset:?}");
+    }
+
+    /// A text field filling the screen, which sends what it holds.
+    fn one_field(value: &str) -> Element<'_, Message> {
+        iced_widget::text_input("", value)
+            .on_input(Message::Typed)
+            .width(Length::Fill)
+            .into()
+    }
+
+    fn key(raw_code: u32, keysym: Keysym, utf8: &str) -> super::Input {
+        let event = keys::key_event(
+            Press::Down,
+            raw_code,
+            keysym,
+            Some(utf8),
+            iced_core::keyboard::Modifiers::empty(),
+        );
+        (
+            iced_core::Event::Keyboard(event),
+            iced_core::mouse::Cursor::Unavailable,
+        )
+    }
+
+    #[test]
+    fn a_tapped_text_field_takes_hebrew_and_english_keys() {
+        let mut renderer = renderer();
+        let mut input = tap(Point::new(50.0, 10.0));
+        // Shin on the Israeli layout, then the letter a, then Backspace.
+        input.push(key(30, Keysym::hebrew_shin, "ש"));
+        input.push(key(30, Keysym::a, "a"));
+        input.push(key(14, Keysym::BackSpace, "\u{8}"));
+        let messages = feed(&mut renderer, one_field(""), SIZE, &input);
+        assert_eq!(
+            messages,
+            vec![
+                Message::Typed("ש".into()),
+                Message::Typed("שa".into()),
+                Message::Typed("ש".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn keys_do_nothing_before_the_field_is_tapped() {
+        let mut renderer = renderer();
+        let input = [key(30, Keysym::a, "a")];
+        let messages = feed(&mut renderer, one_field(""), SIZE, &input);
+        assert!(messages.is_empty(), "{messages:?}");
     }
 
     #[test]

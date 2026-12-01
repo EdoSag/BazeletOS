@@ -67,11 +67,13 @@ pub enum Text {
     OpenApps,
     /// Shown in place of the list when no app is open.
     NoOpenApps,
+    /// About: the empty text field where the keyboard can be tried.
+    TryTyping,
 }
 
 impl Text {
     /// Every text, for tests.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::EnterPin,
         Self::ChoosePin,
         Self::ConfirmPin,
@@ -99,6 +101,7 @@ impl Text {
         Self::Home,
         Self::OpenApps,
         Self::NoOpenApps,
+        Self::TryTyping,
     ];
 }
 
@@ -136,6 +139,7 @@ pub const fn tr(locale: Locale, text: Text) -> &'static str {
             Text::Home => "Home",
             Text::OpenApps => "Open apps",
             Text::NoOpenApps => "No apps are open",
+            Text::TryTyping => "Try typing here",
         },
         Locale::He => match text {
             Text::EnterPin => "יש להזין את הקוד",
@@ -167,6 +171,7 @@ pub const fn tr(locale: Locale, text: Text) -> &'static str {
             Text::Home => "בית",
             Text::OpenApps => "יישומים פתוחים",
             Text::NoOpenApps => "אין יישומים פתוחים",
+            Text::TryTyping => "אפשר לנסות להקליד כאן",
         },
     }
 }
