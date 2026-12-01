@@ -9,9 +9,9 @@
 //! hides right-to-left text, as found in the first rendering test.
 
 use iced_core::{Alignment, Length, Padding, alignment::Horizontal, widget::text::Wrapping};
-use iced_widget::{Container, Row, Text, container, text};
+use iced_widget::{Button, Container, Row, Space, Text, button, column, container, text};
 
-use crate::{Direction, Edge, Insets, Side, row_order, runtime::Element};
+use crate::{Direction, Edge, Insets, MIN_TOUCH_TARGET, Side, row_order, runtime::Element};
 
 /// A row whose children are given in reading order.
 pub fn row<'a, M: 'a>(
@@ -61,4 +61,24 @@ pub fn centered<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
 ) -> Container<'a, M, crate::Theme, crate::Renderer> {
     container(content).center_x(Length::Fill)
+}
+
+/// Space on each side of a small button's text.
+const SMALL_BUTTON_PADDING: f32 = 14.0;
+
+/// A button with a short text, such as Lock or a language name. However
+/// short the text, the button is at least [`MIN_TOUCH_TARGET`] tall and
+/// wide, so a finger can hit it.
+pub fn small_button<'a, M: Clone + 'a>(
+    content: impl text::IntoFragment<'a>,
+    size: f32,
+    message: M,
+) -> Button<'a, M, crate::Theme, crate::Renderer> {
+    // The empty space keeps the button wide enough when the text is short.
+    let min_width = Space::new().width(MIN_TOUCH_TARGET - 2.0 * SMALL_BUTTON_PADDING);
+    let content = column![label(content).size(size), min_width].align_x(Alignment::Center);
+    button(container(content).center_y(Length::Fill))
+        .height(MIN_TOUCH_TARGET)
+        .padding([0.0, SMALL_BUTTON_PADDING])
+        .on_press(message)
 }

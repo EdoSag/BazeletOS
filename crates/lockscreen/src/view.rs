@@ -11,7 +11,7 @@ use iced_widget::{Row, Space, button, column, container, text};
 use ui::{
     Edge, Element,
     runtime::FONT_BOLD,
-    widget::{align, centered, label},
+    widget::{align, centered, label, small_button},
 };
 
 use crate::model::{Message, Model, Notice, Phase};
@@ -57,11 +57,13 @@ fn quiet(theme: &Theme) -> Color {
 
 /// The language switch, named in the other language.
 fn language_button<'a>(model: &Model) -> Element<'a, Message> {
-    button(label(messages::language_name(model.locale.next())).size(14))
-        .padding([6, 12])
-        .style(button::secondary)
-        .on_press(Message::SwitchLanguage)
-        .into()
+    small_button(
+        messages::language_name(model.locale.next()),
+        14.0,
+        Message::SwitchLanguage,
+    )
+    .style(button::secondary)
+    .into()
 }
 
 /// One key. Without input allowed it is drawn but does nothing.
@@ -250,6 +252,82 @@ mod tests {
     fn render(model: &Model) -> Vec<u8> {
         let mut renderer = ui::runtime::renderer();
         ui::runtime::render(&mut renderer, &ui::runtime::theme(), lock(model), SIZE, 1)
+    }
+
+    /// The pixels of the OK key, found by the theme's primary colour, as
+    /// (x, y) pairs.
+    fn ok_key_pixels(pixels: &[u8]) -> Vec<(u32, u32)> {
+        let primary = ui::runtime::theme().palette().primary;
+        let wanted = [
+            (primary.r * 255.0).round() as u8,
+            (primary.g * 255.0).round() as u8,
+            (primary.b * 255.0).round() as u8,
+        ];
+        pixels
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[..3] == wanted)
+            .map(|(index, _)| (index as u32 % SIZE.0, index as u32 / SIZE.0))
+            .collect()
+    }
+
+    /// The messages from one tap at (x, y).
+    fn tap(model: &Model, x: f32, y: f32) -> Vec<Message> {
+        let mut renderer = ui::runtime::renderer();
+        ui::runtime::feed(
+            &mut renderer,
+            lock(model),
+            SIZE,
+            &ui::runtime::tap(iced_core::Point::new(x, y)),
+        )
+    }
+
+    #[test]
+    fn the_keypad_works_by_touch_with_digits_in_place_in_both_languages() {
+        for locale in Locale::ALL {
+            let model = model(locale);
+            let ok = ok_key_pixels(&render(&model));
+            let (top, bottom) = (
+                ok.iter().map(|p| p.1).min().unwrap() as f32,
+                ok.iter().map(|p| p.1).max().unwrap() as f32,
+            );
+            assert!(bottom - top + 1.0 >= ui::MIN_TOUCH_TARGET);
+            let ok_x = ok.iter().map(|p| p.0).sum::<u32>() as f32 / ok.len() as f32;
+            let ok_y = (top + bottom) / 2.0;
+            assert_eq!(tap(&model, ok_x, ok_y), vec![Message::Confirm]);
+
+            // Keys are a third of the width between the margins, and the
+            // digit rows are above the bottom row, one key and gap apart.
+            let column = (SIZE.0 as f32 - 2.0 * MARGIN + KEY_GAP) / 3.0;
+            let x = |index: f32| MARGIN + column * index + (column - KEY_GAP) / 2.0;
+            let row_y = |rows_up: f32| ok_y - rows_up * (KEY_HEIGHT + KEY_GAP);
+            assert_eq!(tap(&model, x(0.0), row_y(3.0)), vec![Message::Digit(1)]);
+            assert_eq!(tap(&model, x(2.0), row_y(3.0)), vec![Message::Digit(3)]);
+            assert_eq!(tap(&model, x(1.0), row_y(1.0)), vec![Message::Digit(8)]);
+            assert_eq!(tap(&model, x(1.0), row_y(0.0)), vec![Message::Digit(0)]);
+        }
+    }
+
+    #[test]
+    fn the_language_switch_is_large_enough_to_touch() {
+        // It sits at the end of the top line, MARGIN from the edges. Taps
+        // just inside a 44 pixel square from that corner must all hit it.
+        let near = MARGIN + 1.0;
+        let far = MARGIN + ui::MIN_TOUCH_TARGET - 1.0;
+        for locale in Locale::ALL {
+            let model = model(locale);
+            for (inward, y) in [(near, near), (far, near), (near, far), (far, far)] {
+                let x = match locale.direction() {
+                    Direction::Ltr => SIZE.0 as f32 - inward,
+                    Direction::Rtl => inward,
+                };
+                assert_eq!(
+                    tap(&model, x, y),
+                    vec![Message::SwitchLanguage],
+                    "{locale:?} at ({x}, {y})"
+                );
+            }
+        }
     }
 
     /// The average x of the pixels in the OK key's colour, the theme's
