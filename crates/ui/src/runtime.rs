@@ -15,8 +15,13 @@
 //! also gets the few keys in [`Key`] through [`Program::key`], for the PIN
 //! keypad.
 //!
-//! Limits, to be lifted as later milestones need them: one output, no input
-//! method (so no on-screen keyboard yet), and every frame is drawn in full.
+//! When a text field has focus, the runtime asks the compositor for the
+//! on-screen keyboard through `text-input-v3`, marking password fields, and
+//! gives the text the keyboard types to the field (ADR 0009).
+//!
+//! Limits, to be lifted as later milestones need them: one output, the
+//! keyboard cannot delete around the cursor (the toolkit does not report
+//! the text there), and every frame is drawn in full.
 
 use std::{borrow::Cow, os::fd::OwnedFd, time::Duration};
 
@@ -32,7 +37,9 @@ use iced_runtime::{UserInterface, user_interface::Cache};
 use crate::{
     fingers::Fingers,
     keys::{self, Press},
+    text_input::{Request, TextInput, Wanted},
 };
+use iced_core::input_method::{InputMethod, Purpose};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_dispatch2, delegate_registry,
@@ -71,12 +78,16 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
 use wayland_client::{
-    Connection, QueueHandle,
+    Connection, Dispatch, QueueHandle,
     globals::registry_queue_init,
     protocol::{
         wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer, wl_seat::WlSeat,
         wl_shm, wl_surface::WlSurface, wl_touch::WlTouch,
     },
+};
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    zwp_text_input_v3::{self, ContentHint, ContentPurpose, ZwpTextInputV3},
 };
 
 /// The renderer every screen is drawn with.
@@ -287,9 +298,11 @@ fn draw<M>(
     renderer: &mut Renderer,
     theme: &Theme,
     cursor: mouse::Cursor,
-) {
+) -> InputMethod {
     let mut ignored = Vec::new();
-    let _ = interface.update(
+    // Text fields say on each redraw whether they want text, and where
+    // their cursor is.
+    let (state, _) = interface.update(
         &[Event::Window(
             window::Event::RedrawRequested(Instant::now()),
         )],
@@ -306,6 +319,10 @@ fn draw<M>(
         },
         cursor,
     );
+    match state {
+        iced_runtime::user_interface::State::Updated { input_method, .. } => input_method,
+        iced_runtime::user_interface::State::Outdated => InputMethod::Disabled,
+    }
 }
 
 fn screenshot(renderer: &mut Renderer, theme: &Theme, size: (u32, u32), scale: u32) -> Vec<u8> {
@@ -460,6 +477,11 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
         modifiers: iced_core::keyboard::Modifiers::empty(),
         loop_handle: event_loop.handle(),
         clipboard: Clipboard::default(),
+        // Optional: without it, text fields still take hardware keys.
+        text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
+        text_input: None,
+        text_input_surface: None,
+        text_input_state: TextInput::default(),
         pending: Vec::new(),
         views: Vec::new(),
         exit: false,
@@ -569,6 +591,8 @@ struct View {
     /// Where the pointer or a finger is, for drawing hover and press states.
     cursor: mouse::Cursor,
     events: Vec<Input>,
+    /// Whether a text field on this screen wants text, as of the last draw.
+    input_method: InputMethod,
     dirty: bool,
     /// A frame was shown and the compositor has not yet asked for the next.
     waiting_for_frame: bool,
@@ -584,6 +608,7 @@ impl View {
             cache: Cache::default(),
             cursor: mouse::Cursor::Unavailable,
             events: Vec::new(),
+            input_method: InputMethod::Disabled,
             dirty: false,
             waiting_for_frame: false,
         }
@@ -631,6 +656,12 @@ struct Runtime<P: Program> {
     /// For key repeat, which runs on the event loop.
     loop_handle: LoopHandle<'static, Runtime<P>>,
     clipboard: Clipboard,
+    /// Asks for the on-screen keyboard. `None` if the compositor has none.
+    text_input_manager: Option<ZwpTextInputManagerV3>,
+    text_input: Option<ZwpTextInputV3>,
+    /// The surface the compositor says text input is for.
+    text_input_surface: Option<WlSurface>,
+    text_input_state: TextInput,
     /// Actions asked for outside a pointer event, applied on the next pump.
     pending: Vec<Action>,
 
@@ -725,7 +756,40 @@ impl<P: Program + 'static> Runtime<P> {
                 self.draw_view(index, qh)?;
             }
         }
+        self.sync_text_input();
         Ok(())
+    }
+
+    /// Tells the compositor whether the screen it gives text input to has
+    /// a text field that wants text, so it can show the on-screen keyboard.
+    fn sync_text_input(&mut self) {
+        let Some(text_input) = &self.text_input else {
+            return;
+        };
+        let wanted = self.text_input_surface.as_ref().and_then(|surface| {
+            self.views
+                .iter()
+                .find(|view| view.surface() == surface)
+                .and_then(|view| Wanted::from_request(&view.input_method))
+        });
+        let requests = self.text_input_state.update(wanted);
+        if requests.is_empty() {
+            return;
+        }
+        for request in requests {
+            match request {
+                Request::Enable => text_input.enable(),
+                Request::Disable => text_input.disable(),
+                Request::ContentType(purpose) => {
+                    let (hint, purpose) = content_type(purpose);
+                    text_input.set_content_type(hint, purpose);
+                }
+                Request::CursorRectangle(x, y, width, height) => {
+                    text_input.set_cursor_rectangle(x, y, width, height);
+                }
+            }
+        }
+        text_input.commit();
     }
 
     fn draw_view(&mut self, index: usize, qh: &QueueHandle<Self>) -> Result<(), Error> {
@@ -736,7 +800,7 @@ impl<P: Program + 'static> Runtime<P> {
             std::mem::take(&mut view.cache),
             &mut self.renderer,
         );
-        draw(&mut interface, &mut self.renderer, &self.theme, view.cursor);
+        view.input_method = draw(&mut interface, &mut self.renderer, &self.theme, view.cursor);
         view.cache = interface.into_cache();
         let rgba = screenshot(&mut self.renderer, &self.theme, view.size, view.scale);
 
@@ -851,6 +915,11 @@ impl<P: Program + 'static> SeatHandler for Runtime<P> {
                     Box::new(|runtime, _, event| runtime.on_key(Press::Repeat, &event)),
                 )
                 .ok();
+            if self.text_input.is_none()
+                && let Some(manager) = &self.text_input_manager
+            {
+                self.text_input = Some(manager.get_text_input(&seat, qh, ()));
+            }
         }
     }
 
@@ -1062,6 +1131,21 @@ impl<P: Program + 'static> Runtime<P> {
         }
     }
 
+    /// Gives what the on-screen keyboard typed to the screen it is for.
+    fn queue_input_method(&mut self, events: Vec<iced_core::input_method::Event>) {
+        let Some(surface) = self.text_input_surface.clone() else {
+            return;
+        };
+        if let Some(view) = self.view_mut(&surface) {
+            let cursor = view.cursor;
+            view.events.extend(
+                events
+                    .into_iter()
+                    .map(|event| (Event::InputMethod(event), cursor)),
+            );
+        }
+    }
+
     /// Gives a keyboard event to the screen that has the keyboard.
     fn queue_key(&mut self, event: iced_core::keyboard::Event) {
         let Some(surface) = self.keyboard_focus.clone() else {
@@ -1243,6 +1327,77 @@ impl<P: Program + 'static> ProvidesRegistryState for Runtime<P> {
     registry_handlers![OutputState, SeatState];
 }
 
+/// The content type the compositor passes to the keyboard. Secret fields
+/// are passwords, hidden, and sensitive: the keyboard must not show, learn
+/// or predict them (ADR 0009).
+fn content_type(purpose: Purpose) -> (ContentHint, ContentPurpose) {
+    match purpose {
+        Purpose::Normal => (ContentHint::None, ContentPurpose::Normal),
+        Purpose::Secure => (
+            ContentHint::HiddenText | ContentHint::SensitiveData,
+            ContentPurpose::Password,
+        ),
+        Purpose::Terminal => (ContentHint::None, ContentPurpose::Terminal),
+    }
+}
+
+impl<P: Program + 'static> Dispatch<ZwpTextInputManagerV3, ()> for Runtime<P> {
+    fn event(
+        _: &mut Self,
+        _: &ZwpTextInputManagerV3,
+        _: <ZwpTextInputManagerV3 as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // The manager has no events.
+    }
+}
+
+impl<P: Program + 'static> Dispatch<ZwpTextInputV3, ()> for Runtime<P> {
+    fn event(
+        runtime: &mut Self,
+        _: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_text_input_v3::Event::Enter { surface } => {
+                runtime.text_input_surface = Some(surface);
+                // The field may already want text: tell the compositor on
+                // the next pump.
+                runtime.text_input_state.left();
+            }
+            zwp_text_input_v3::Event::Leave { surface } => {
+                if runtime.text_input_surface.as_ref() == Some(&surface) {
+                    runtime.text_input_surface = None;
+                }
+                runtime.text_input_state.left();
+            }
+            zwp_text_input_v3::Event::PreeditString {
+                text,
+                cursor_begin,
+                cursor_end,
+            } => runtime
+                .text_input_state
+                .preedit(text, cursor_begin, cursor_end),
+            zwp_text_input_v3::Event::CommitString { text } => {
+                runtime.text_input_state.commit(text);
+            }
+            zwp_text_input_v3::Event::Done { .. } => {
+                let events = runtime.text_input_state.done();
+                runtime.queue_input_method(events);
+            }
+            // Deleting around the cursor needs the text around it, which
+            // the toolkit does not report; the keyboard sends Backspace and
+            // the like as keys instead (ADR 0009, a later step).
+            _ => {}
+        }
+    }
+}
+
 delegate_registry!(@<P: Program + 'static> Runtime<P>);
 delegate_dispatch2!(@<P: Program + 'static> Runtime<P>);
 
@@ -1251,7 +1406,15 @@ mod tests {
     use iced_core::{Length, Point, widget::operation::scrollable::AbsoluteOffset};
     use iced_widget::{Column, Space, button, container, scrollable, text};
 
+    use iced_core::{
+        Size,
+        input_method::{InputMethod, Purpose},
+    };
+    use iced_runtime::{UserInterface, user_interface::Cache};
     use smithay_client_toolkit::seat::keyboard::Keysym;
+    use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
+        ContentHint, ContentPurpose,
+    };
 
     use super::{Element, Key, drag, feed, renderer, tap};
     use crate::keys::{self, Press};
@@ -1431,6 +1594,89 @@ mod tests {
                 Message::Typed("ש".into()),
             ]
         );
+    }
+
+    #[test]
+    fn text_from_the_on_screen_keyboard_reaches_a_tapped_field() {
+        let mut renderer = renderer();
+        let mut text_input = crate::text_input::TextInput::default();
+        text_input.commit(Some("שלום".into()));
+        let mut input = tap(Point::new(50.0, 10.0));
+        input.extend(text_input.done().into_iter().map(|event| {
+            (
+                iced_core::Event::InputMethod(event),
+                iced_core::mouse::Cursor::Unavailable,
+            )
+        }));
+        let messages = feed(&mut renderer, one_field(""), SIZE, &input);
+        assert_eq!(messages, vec![Message::Typed("שלום".into())]);
+    }
+
+    /// Taps a field and draws the screen, returning what it asks of the
+    /// on-screen keyboard.
+    fn request_after_tapping(field: Element<'_, Message>) -> InputMethod {
+        let mut renderer = renderer();
+        let mut interface = UserInterface::build(
+            field,
+            Size::new(SIZE.0 as f32, SIZE.1 as f32),
+            Cache::default(),
+            &mut renderer,
+        );
+        let mut messages = Vec::new();
+        super::apply(
+            &mut interface,
+            &mut renderer,
+            &mut super::Clipboard::default(),
+            &tap(Point::new(50.0, 10.0)),
+            &mut messages,
+        );
+        super::draw(
+            &mut interface,
+            &mut renderer,
+            &super::theme(),
+            iced_core::mouse::Cursor::Unavailable,
+        )
+    }
+
+    #[test]
+    fn a_focused_field_asks_for_the_keyboard_and_a_password_says_so() {
+        let InputMethod::Enabled { purpose, .. } = request_after_tapping(one_field("")) else {
+            panic!("a focused field wants text");
+        };
+        assert_eq!(purpose, Purpose::Normal);
+        let secret: Element<'_, Message> = iced_widget::text_input("", "")
+            .on_input(Message::Typed)
+            .secure(true)
+            .into();
+        let InputMethod::Enabled { purpose, .. } = request_after_tapping(secret) else {
+            panic!("a focused password field wants text");
+        };
+        assert_eq!(purpose, Purpose::Secure);
+    }
+
+    #[test]
+    fn an_unfocused_field_does_not_ask_for_the_keyboard() {
+        let mut renderer = renderer();
+        let mut interface = UserInterface::build(
+            one_field(""),
+            Size::new(SIZE.0 as f32, SIZE.1 as f32),
+            Cache::default(),
+            &mut renderer,
+        );
+        let request = super::draw(
+            &mut interface,
+            &mut renderer,
+            &super::theme(),
+            iced_core::mouse::Cursor::Unavailable,
+        );
+        assert_eq!(request, InputMethod::Disabled);
+    }
+
+    #[test]
+    fn password_fields_are_marked_hidden_and_sensitive() {
+        let (hint, purpose) = super::content_type(Purpose::Secure);
+        assert_eq!(purpose, ContentPurpose::Password);
+        assert!(hint.contains(ContentHint::SensitiveData | ContentHint::HiddenText));
     }
 
     #[test]
