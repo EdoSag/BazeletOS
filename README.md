@@ -67,8 +67,10 @@ then longer with each further wrong one. The PIN is kept, as a hash, in
 
 On the home screen, press an app to start it. The button in the corner
 switches between English and Hebrew, separately on the lock screen and the
-home screen. **Lock** returns to the lock screen. Ctrl+Alt+Backspace closes the app in front; there is no
-home gesture yet. Closing the window ends the session.
+home screen. **Lock** returns to the lock screen. The bar at the bottom has
+**Home**, which goes back to the home screen and keeps the app running, and
+**Open apps**, which lists the running apps to switch to or close.
+Ctrl+Alt+Backspace closes the app in front. Closing the window ends the session.
 
 With `--touch`, apps see a touch screen and no mouse: hold the left button
 to put a finger down, move to drag, release to lift it. Use it to check that
