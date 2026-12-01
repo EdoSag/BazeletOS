@@ -339,8 +339,10 @@ impl SessionLockHandler for State {
         // lock can be confirmed at once.
         confirmation.lock();
         self.refresh_focus();
-        // Move pointer focus now, so no app keeps receiving input.
+        // Move pointer focus now and take every finger away, so no app
+        // keeps receiving input.
         self.refresh_pointer_focus();
+        self.cancel_touches();
     }
 
     fn unlock(&mut self) {
@@ -352,6 +354,7 @@ impl SessionLockHandler for State {
         self.lock_surface = None;
         self.refresh_focus();
         self.refresh_pointer_focus();
+        self.cancel_touches();
     }
 
     fn new_surface(&mut self, surface: LockSurface, _output: WlOutput) {

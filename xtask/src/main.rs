@@ -11,6 +11,7 @@ Usage: cargo xtask <command>
 
 Commands:
   run        Start the session in a window: lock screen, then home screen
+             --touch: the mouse acts as a finger, to try touch on a desktop
   check      Run the checks CI runs: fmt, clippy and tests
   reset-pin  Forget the lock screen PIN, so the next run asks for a new one
   help       Show this message
@@ -19,7 +20,10 @@ Commands:
 /// A command the user asked for.
 #[derive(Debug, PartialEq, Eq)]
 enum Task {
-    Run,
+    /// Start the session. `touch`: the mouse acts as a finger.
+    Run {
+        touch: bool,
+    },
     Check,
     ResetPin,
     Help,
@@ -28,17 +32,20 @@ enum Task {
 /// Reads the task from the arguments after the program name.
 fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Task, String> {
     let mut args = args.into_iter();
-    let task = match args.next().as_deref() {
-        Some("run") => Task::Run,
+    let mut task = match args.next().as_deref() {
+        Some("run") => Task::Run { touch: false },
         Some("check") => Task::Check,
         Some("reset-pin") => Task::ResetPin,
         None | Some("help" | "--help" | "-h") => Task::Help,
         Some(other) => return Err(format!("unknown command `{other}`")),
     };
-    match args.next() {
-        Some(extra) => Err(format!("unexpected argument `{extra}`")),
-        None => Ok(task),
+    for extra in args {
+        match (&mut task, extra.as_str()) {
+            (Task::Run { touch }, "--touch") if !*touch => *touch = true,
+            _ => return Err(format!("unexpected argument `{extra}`")),
+        }
     }
+    Ok(task)
 }
 
 /// Runs `cargo` with `args` and reports whether it succeeded.
@@ -54,7 +61,7 @@ fn cargo(args: &[&str]) -> bool {
     }
 }
 
-fn run() -> bool {
+fn run(touch: bool) -> bool {
     // The compositor starts authd, the lock screen and the shell, and the
     // shell starts apps, from the directory the compositor itself is in. So
     // all of them are built first.
@@ -70,7 +77,13 @@ fn run() -> bool {
         "shell",
         "--package",
         "about",
-    ]) && cargo(&["run", "--quiet", "--package", "compositor"])
+    ]) && {
+        let mut args = vec!["run", "--quiet", "--package", "compositor"];
+        if touch {
+            args.extend(["--", "--touch"]);
+        }
+        cargo(&args)
+    }
 }
 
 fn reset_pin() -> bool {
@@ -114,7 +127,7 @@ fn check() -> bool {
 
 fn main() -> ExitCode {
     let ok = match parse(env::args().skip(1)) {
-        Ok(Task::Run) => run(),
+        Ok(Task::Run { touch }) => run(touch),
         Ok(Task::Check) => check(),
         Ok(Task::ResetPin) => reset_pin(),
         Ok(Task::Help) => {
@@ -143,7 +156,11 @@ mod tests {
 
     #[test]
     fn known_commands_parse() {
-        assert_eq!(parse(args(&["run"])), Ok(Task::Run));
+        assert_eq!(parse(args(&["run"])), Ok(Task::Run { touch: false }));
+        assert_eq!(
+            parse(args(&["run", "--touch"])),
+            Ok(Task::Run { touch: true })
+        );
         assert_eq!(parse(args(&["check"])), Ok(Task::Check));
         assert_eq!(parse(args(&["reset-pin"])), Ok(Task::ResetPin));
     }
@@ -158,5 +175,7 @@ mod tests {
     fn unknown_commands_are_errors() {
         assert!(parse(args(&["flash"])).is_err());
         assert!(parse(args(&["run", "extra"])).is_err());
+        assert!(parse(args(&["run", "--touch", "--touch"])).is_err());
+        assert!(parse(args(&["check", "--touch"])).is_err());
     }
 }

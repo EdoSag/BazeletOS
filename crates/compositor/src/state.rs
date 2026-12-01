@@ -36,7 +36,7 @@ use smithay::{
     },
 };
 
-use crate::session::Session;
+use crate::{session::Session, touch::MouseAsFinger};
 
 /// Everything the compositor keeps between events.
 pub struct State {
@@ -77,8 +77,14 @@ pub struct State {
     pub seat_state: SeatState<State>,
     /// Protocol state: clipboard and drag and drop.
     pub data_device_state: DataDeviceState,
-    /// The one seat: keyboard and pointer.
+    /// The one seat: keyboard, touch, and a pointer unless the mouse acts
+    /// as a finger.
     pub seat: Seat<State>,
+    /// Set when the mouse acts as a finger (`--touch`).
+    pub mouse_as_finger: Option<MouseAsFinger>,
+    /// Set by the winit backend, whose touch events need fixing up: see
+    /// `touch_location` and `winit_touch_frame` in `input.rs`.
+    pub winit_touch: bool,
 }
 
 /// What rights a client's connection has.
@@ -131,10 +137,14 @@ fn is_mapped(surface: &WlSurface) -> bool {
 
 impl State {
     /// Creates the state and the protocol globals.
+    ///
+    /// With `mouse_as_finger`, clients get no pointer: the mouse's left
+    /// button becomes a finger on a touch screen.
     pub fn new(
         display_handle: DisplayHandle,
         loop_signal: LoopSignal,
         socket_name: OsString,
+        mouse_as_finger: bool,
     ) -> Self {
         let dh = &display_handle;
 
@@ -153,7 +163,12 @@ impl State {
         let mut seat = seat_state.new_wl_seat(dh, "seat0");
         seat.add_keyboard(Default::default(), 200, 25)
             .expect("the default keymap loads");
-        seat.add_pointer();
+        // Touch is always offered: a phone has a touch screen, and so may
+        // the desktop the compositor runs on.
+        seat.add_touch();
+        if !mouse_as_finger {
+            seat.add_pointer();
+        }
 
         Self {
             start_time: Instant::now(),
@@ -174,6 +189,8 @@ impl State {
             seat_state,
             data_device_state,
             seat,
+            mouse_as_finger: mouse_as_finger.then(MouseAsFinger::default),
+            winit_touch: false,
         }
     }
 
@@ -238,6 +255,7 @@ impl State {
             self.session.lock_now();
             self.refresh_focus();
             self.refresh_pointer_focus();
+            self.cancel_touches();
         }
     }
 

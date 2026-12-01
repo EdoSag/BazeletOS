@@ -10,11 +10,16 @@
 //! shows screens on Wayland surfaces. See
 //! `docs/adr/0004-ui-toolkit-and-font.md`.
 
+mod fingers;
 pub mod runtime;
 pub mod widget;
 
 pub use i18n::Direction;
 pub use runtime::{Element, Renderer, Theme};
+
+/// The smallest size, in logical pixels, of anything meant to be touched.
+/// A fingertip covers about this much, so smaller targets get missed.
+pub const MIN_TOUCH_TARGET: f32 = 44.0;
 
 /// A physical horizontal side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

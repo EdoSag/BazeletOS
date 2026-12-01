@@ -9,7 +9,7 @@ use iced_widget::{Column, Space, button, column, container};
 use ui::{
     Edge, Element, Insets,
     runtime::FONT_BOLD,
-    widget::{align, label, padding, row},
+    widget::{align, label, padding, row, small_button},
 };
 
 use crate::model::{Message, Model};
@@ -29,12 +29,10 @@ fn muted(theme: &Theme) -> Color {
     theme.extended_palette().background.strong.color
 }
 
-/// A small button for the top bar.
+/// A small button for the top bar, still large enough to touch.
 fn bar_button<'a>(text: &'a str, message: Message) -> Element<'a, Message> {
-    button(label(text).size(14))
-        .padding([6, 12])
+    small_button(text, 14.0, message)
         .style(button::secondary)
-        .on_press(message)
         .into()
 }
 
@@ -187,6 +185,62 @@ mod tests {
             (from_left - from_right).abs() < 2.0,
             "{from_left} vs {from_right}"
         );
+    }
+
+    /// The messages from one tap at (x, y), counting x from the start
+    /// edge: the left in English, the right in Hebrew.
+    fn tap(locale: Locale, from_start: f32, y: f32) -> Vec<Message> {
+        let x = match locale.direction() {
+            i18n::Direction::Ltr => from_start,
+            i18n::Direction::Rtl => SIZE.0 as f32 - from_start,
+        };
+        let model = model(locale);
+        let mut renderer = ui::runtime::renderer();
+        ui::runtime::feed(
+            &mut renderer,
+            home(&model),
+            SIZE,
+            &ui::runtime::tap(iced_core::Point::new(x, y)),
+        )
+    }
+
+    #[test]
+    fn lock_is_large_enough_to_touch() {
+        // Lock is the last thing on the top bar, MARGIN from the end edge.
+        // Taps just inside a 44 pixel square from that corner all hit it.
+        let end = SIZE.0 as f32 - MARGIN;
+        let near = 1.0;
+        let far = ui::MIN_TOUCH_TARGET - 1.0;
+        for locale in Locale::ALL {
+            for (inward, down) in [(near, near), (far, near), (near, far), (far, far)] {
+                assert_eq!(
+                    tap(locale, end - inward, MARGIN + down),
+                    vec![Message::Lock],
+                    "{locale:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tap_on_an_app_launches_it_in_both_languages() {
+        // The first tile is in the first quarter of the grid from the start
+        // edge, below the bar.
+        let column = (SIZE.0 as f32 - 2.0 * MARGIN) / COLUMNS as f32;
+        let icon_y = MARGIN + ui::MIN_TOUCH_TARGET + 28.0 + 30.0;
+        for locale in Locale::ALL {
+            assert_eq!(
+                tap(locale, MARGIN + column / 2.0, icon_y),
+                vec![Message::Launch(0)],
+                "{locale:?}"
+            );
+            assert_eq!(
+                tap(locale, MARGIN + column * 1.5, icon_y),
+                vec![Message::Launch(1)],
+                "{locale:?}"
+            );
+            assert!(tap(locale, MARGIN + column * 2.5, icon_y).is_empty());
+        }
     }
 
     #[test]

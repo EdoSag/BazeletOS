@@ -64,6 +64,8 @@ pub fn init(
     );
     output.set_preferred(mode);
     state.space.map_output(&output, (0, 0));
+    // This backend's touch events have wrong y positions and no frames.
+    state.winit_touch = true;
 
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
 
