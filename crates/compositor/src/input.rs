@@ -6,11 +6,14 @@ use smithay::{
         KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
     input::{
-        keyboard::{FilterResult, Keysym},
+        keyboard::{FilterResult, Keycode, Keysym},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER},
 };
+
+use control::EditKey;
+use smithay::wayland::text_input::TextInputSeat;
 
 use crate::state::State;
 
@@ -152,6 +155,50 @@ impl State {
             Some(Shortcut::CloseApp) => self.close_top_window(),
             None => {}
         }
+    }
+
+    /// Presses and releases a key for the on-screen keyboard, in the app
+    /// with the text field it types into.
+    ///
+    /// Refused while the session is locked, when no app has the keyboard,
+    /// when no text field is active, and while the same key is held down on
+    /// a hardware keyboard. The key goes straight to the app: compositor
+    /// shortcuts are not run by it (ADR 0009).
+    pub fn press_for_keyboard(&mut self, key: EditKey) -> bool {
+        if self.session.is_locked() {
+            tracing::warn!("the keyboard asked for a key while locked; refused");
+            return false;
+        }
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return false;
+        };
+        if keyboard.current_focus().is_none() {
+            return false;
+        }
+        let mut field_active = false;
+        self.seat
+            .text_input()
+            .with_active_text_input(|_, _| field_active = true);
+        if !field_active {
+            return false;
+        }
+        // xkb numbers keys 8 above the Linux input event codes.
+        let code = Keycode::new(key.evdev_code() + 8);
+        if keyboard.pressed_keys().contains(&code) {
+            return false;
+        }
+        let time = self.start_time.elapsed().as_millis() as u32;
+        for state in [KeyState::Pressed, KeyState::Released] {
+            keyboard.input::<(), _>(
+                self,
+                code,
+                state,
+                SERIAL_COUNTER.next_serial(),
+                time,
+                |_, _, _| FilterResult::Forward,
+            );
+        }
+        true
     }
 
     /// Where an absolute position from the backend is on the screen.
