@@ -25,6 +25,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
+        input_method::InputMethodManagerState,
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
         session_lock::{LockSurface, SessionLockManagerState},
@@ -33,6 +34,7 @@ use smithay::{
             xdg::XdgShellState,
         },
         shm::ShmState,
+        text_input::TextInputManagerState,
     },
 };
 
@@ -75,6 +77,12 @@ pub struct State {
     pub layer_shell_state: WlrLayerShellState,
     /// Protocol state: session lock, used by the lock screen.
     pub session_lock_state: SessionLockManagerState,
+    /// Protocol state: text input, used by apps with text fields. Kept
+    /// alive, never read.
+    pub _text_input_state: TextInputManagerState,
+    /// Protocol state: input method, used by the on-screen keyboard only.
+    /// Kept alive, never read.
+    pub _input_method_state: InputMethodManagerState,
     /// Protocol state: shared memory buffers.
     pub shm_state: ShmState,
     /// Protocol state: outputs. Kept alive, never read.
@@ -103,6 +111,16 @@ pub enum ClientRole {
     Shell,
     /// The lock screen, started by the compositor: may lock the session.
     LockScreen,
+    /// The on-screen keyboard, started by the compositor: may act as an
+    /// input method, and draws on a layer surface.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the keyboard program is started in a later step of #7"
+        )
+    )]
+    Keyboard,
 }
 
 /// What the compositor knows about each connected client.
@@ -126,14 +144,40 @@ fn role(client: &Client) -> ClientRole {
         .unwrap_or_default()
 }
 
-/// Whether a client is the shell, which may use layer shell.
-pub fn is_shell(client: &Client) -> bool {
-    role(client) == ClientRole::Shell
+impl ClientRole {
+    /// Layer shell lets a client cover the screen above or below apps: the
+    /// shell draws the home screen and bar with it, and the keyboard its
+    /// keys along the bottom edge.
+    const fn may_use_layer_shell(self) -> bool {
+        matches!(self, Self::Shell | Self::Keyboard)
+    }
+
+    /// Session lock covers the screen and takes all input.
+    const fn may_lock(self) -> bool {
+        matches!(self, Self::LockScreen)
+    }
+
+    /// An input method reads what is typed into every app and types into
+    /// it, so only the on-screen keyboard may be one (ADR 0009).
+    const fn may_be_input_method(self) -> bool {
+        matches!(self, Self::Keyboard)
+    }
+}
+
+/// Whether a client may use layer shell.
+pub fn may_use_layer_shell(client: &Client) -> bool {
+    role(client).may_use_layer_shell()
 }
 
 /// Whether a client is the lock screen, which may lock the session.
 pub fn is_lock_screen(client: &Client) -> bool {
-    role(client) == ClientRole::LockScreen
+    role(client).may_lock()
+}
+
+/// Whether a client is the on-screen keyboard, which may act as an input
+/// method.
+pub fn is_keyboard(client: &Client) -> bool {
+    role(client).may_be_input_method()
 }
 
 /// A window's title, or its app ID if it has none, cut to fit a line of the
@@ -180,8 +224,13 @@ impl State {
         // Layer shell and session lock let a client cover the screen and
         // take input, so only the programs the compositor started may see
         // them, and each only the one it needs.
-        let layer_shell_state = WlrLayerShellState::new_with_filter::<Self, _>(dh, is_shell);
+        let layer_shell_state =
+            WlrLayerShellState::new_with_filter::<Self, _>(dh, may_use_layer_shell);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, is_lock_screen);
+        // Any app may ask for text input; only the on-screen keyboard may
+        // answer as an input method (ADR 0009).
+        let text_input_state = TextInputManagerState::new::<Self>(dh);
+        let input_method_state = InputMethodManagerState::new::<Self, _>(dh, is_keyboard);
         let shm_state = ShmState::new::<Self>(dh, vec![]);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(dh);
         let data_device_state = DataDeviceState::new::<Self>(dh);
@@ -212,6 +261,8 @@ impl State {
             xdg_shell_state,
             layer_shell_state,
             session_lock_state,
+            _text_input_state: text_input_state,
+            _input_method_state: input_method_state,
             shm_state,
             _output_manager_state: output_manager_state,
             seat_state,
@@ -476,5 +527,46 @@ impl State {
         {
             tracing::warn!(%error, "could not add a client");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClientRole;
+
+    const ALL: [ClientRole; 4] = [
+        ClientRole::App,
+        ClientRole::Shell,
+        ClientRole::LockScreen,
+        ClientRole::Keyboard,
+    ];
+
+    #[test]
+    fn only_the_keyboard_may_be_an_input_method() {
+        let allowed: Vec<_> = ALL
+            .into_iter()
+            .filter(|r| r.may_be_input_method())
+            .collect();
+        assert_eq!(allowed, [ClientRole::Keyboard]);
+    }
+
+    #[test]
+    fn only_the_lock_screen_may_lock() {
+        let allowed: Vec<_> = ALL.into_iter().filter(|r| r.may_lock()).collect();
+        assert_eq!(allowed, [ClientRole::LockScreen]);
+    }
+
+    #[test]
+    fn apps_and_the_lock_screen_get_no_layer_shell() {
+        let allowed: Vec<_> = ALL
+            .into_iter()
+            .filter(|r| r.may_use_layer_shell())
+            .collect();
+        assert_eq!(allowed, [ClientRole::Shell, ClientRole::Keyboard]);
+    }
+
+    #[test]
+    fn a_client_without_a_role_is_an_app() {
+        assert_eq!(ClientRole::default(), ClientRole::App);
     }
 }
