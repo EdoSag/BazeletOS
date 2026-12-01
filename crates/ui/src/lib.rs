@@ -11,6 +11,7 @@
 //! `docs/adr/0004-ui-toolkit-and-font.md`.
 
 mod fingers;
+mod input_method;
 mod keys;
 pub mod runtime;
 mod text_input;

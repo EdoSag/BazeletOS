@@ -103,6 +103,12 @@ impl TextInput {
         self.commit = None;
     }
 
+    /// The next update enables text input again even if nothing changed,
+    /// so a hidden keyboard comes back.
+    pub(crate) fn ask_again(&mut self) {
+        self.sent = None;
+    }
+
     /// The keyboard is composing text that is not typed yet.
     pub(crate) fn preedit(&mut self, text: Option<String>, begin: i32, end: i32) {
         let cursor = (begin >= 0 && end >= begin).then_some(begin as usize..end as usize);
@@ -193,6 +199,17 @@ mod tests {
         assert!(text_input.update(None).is_empty());
         text_input.update(field(Purpose::Normal, 5.0));
         text_input.left();
+        assert_eq!(
+            text_input.update(field(Purpose::Normal, 5.0)).first(),
+            Some(&Request::Enable)
+        );
+    }
+
+    #[test]
+    fn asking_again_enables_the_same_field_again() {
+        let mut text_input = TextInput::default();
+        text_input.update(field(Purpose::Normal, 5.0));
+        text_input.ask_again();
         assert_eq!(
             text_input.update(field(Purpose::Normal, 5.0)).first(),
             Some(&Request::Enable)
