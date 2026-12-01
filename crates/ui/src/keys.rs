@@ -31,7 +31,8 @@ pub(crate) fn key_event(
     utf8: Option<&str>,
     modifiers: Modifiers,
 ) -> keyboard::Event {
-    let key = logical_key(keysym);
+    let modified_key = logical_key(keysym);
+    let key = unmodified(&modified_key);
     let physical_key = physical_key(raw_code);
     let location = location(raw_code);
     // Control characters (Enter types "\r", Backspace "\x08", Ctrl+A
@@ -41,8 +42,8 @@ pub(crate) fn key_event(
         .map(Into::into);
     match press {
         Press::Down | Press::Repeat => keyboard::Event::KeyPressed {
-            modified_key: key.clone(),
             key,
+            modified_key,
             physical_key,
             location,
             modifiers,
@@ -50,8 +51,8 @@ pub(crate) fn key_event(
             repeat: press == Press::Repeat,
         },
         Press::Up => keyboard::Event::KeyReleased {
-            modified_key: key.clone(),
             key,
+            modified_key,
             physical_key,
             location,
             modifiers,
@@ -67,6 +68,17 @@ pub(crate) fn modifiers(ctrl: bool, alt: bool, shift: bool, logo: bool) -> Modif
     modifiers.set(Modifiers::SHIFT, shift);
     modifiers.set(Modifiers::LOGO, logo);
     modifiers
+}
+
+/// The key as if Shift and Caps Lock were not held, which is what the
+/// toolkit matches shortcuts against: Ctrl+A must select all with Caps Lock
+/// on. The layout only tells us the shifted symbol, so letters are lowered;
+/// shifted punctuation such as `!` stays as it is.
+fn unmodified(key: &Key) -> Key {
+    match key {
+        Key::Character(c) => Key::Character(c.to_lowercase().into()),
+        other => other.clone(),
+    }
 }
 
 /// What the layout says the key is.
@@ -293,6 +305,24 @@ mod tests {
         let (key, _, text, _) = pressed(&event);
         assert_eq!(key, &Key::Character("a".into()));
         assert_eq!(text, None);
+    }
+
+    #[test]
+    fn caps_lock_does_not_change_the_shortcut_key() {
+        let caps = Modifiers::empty();
+        let event = key_event(Press::Down, KEY_A, Keysym::A, Some("A"), caps);
+        let keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            text,
+            ..
+        } = event
+        else {
+            panic!("not a press");
+        };
+        assert_eq!(key, Key::Character("a".into()));
+        assert_eq!(modified_key, Key::Character("A".into()));
+        assert_eq!(text.as_deref(), Some("A"));
     }
 
     #[test]

@@ -165,6 +165,7 @@ pub type Input = (Event, mouse::Cursor);
 fn apply<M>(
     interface: &mut UserInterface<'_, M, Theme, Renderer>,
     renderer: &mut Renderer,
+    clipboard: &mut Clipboard,
     input: &[Input],
     messages: &mut Vec<M>,
 ) {
@@ -173,15 +174,42 @@ fn apply<M>(
             std::slice::from_ref(event),
             *cursor,
             renderer,
-            &mut clipboard::Null,
+            clipboard,
             messages,
         );
     }
 }
 
+/// The program's own clipboard, so cut, copy and paste work inside it.
+///
+/// It is not shared with other apps yet: that needs the compositor's data
+/// device, which is later work. Text fields for secrets never copy into it.
+#[derive(Debug, Default)]
+pub struct Clipboard {
+    standard: Option<String>,
+    primary: Option<String>,
+}
+
+impl clipboard::Clipboard for Clipboard {
+    fn read(&self, kind: clipboard::Kind) -> Option<String> {
+        match kind {
+            clipboard::Kind::Standard => self.standard.clone(),
+            clipboard::Kind::Primary => self.primary.clone(),
+        }
+    }
+
+    fn write(&mut self, kind: clipboard::Kind, contents: String) {
+        match kind {
+            clipboard::Kind::Standard => self.standard = Some(contents),
+            clipboard::Kind::Primary => self.primary = Some(contents),
+        }
+    }
+}
+
 /// Feeds input to a screen without any display and returns the messages
 /// it produced. This is what the runtime does with real input, and what
-/// tests use to tap and drag on a screen.
+/// tests use to tap and drag on a screen. The screen gets a clipboard of
+/// its own that lasts for this input.
 pub fn feed<M>(
     renderer: &mut Renderer,
     element: Element<'_, M>,
@@ -195,7 +223,13 @@ pub fn feed<M>(
         renderer,
     );
     let mut messages = Vec::new();
-    apply(&mut interface, renderer, input, &mut messages);
+    apply(
+        &mut interface,
+        renderer,
+        &mut Clipboard::default(),
+        input,
+        &mut messages,
+    );
     messages
 }
 
@@ -425,6 +459,7 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
         keyboard_focus: None,
         modifiers: iced_core::keyboard::Modifiers::empty(),
         loop_handle: event_loop.handle(),
+        clipboard: Clipboard::default(),
         pending: Vec::new(),
         views: Vec::new(),
         exit: false,
@@ -595,6 +630,7 @@ struct Runtime<P: Program> {
     modifiers: iced_core::keyboard::Modifiers,
     /// For key repeat, which runs on the event loop.
     loop_handle: LoopHandle<'static, Runtime<P>>,
+    clipboard: Clipboard,
     /// Actions asked for outside a pointer event, applied on the next pump.
     pending: Vec<Action>,
 
@@ -657,7 +693,13 @@ impl<P: Program + 'static> Runtime<P> {
                 std::mem::take(&mut view.cache),
                 &mut self.renderer,
             );
-            apply(&mut interface, &mut self.renderer, &events, &mut messages);
+            apply(
+                &mut interface,
+                &mut self.renderer,
+                &mut self.clipboard,
+                &events,
+                &mut messages,
+            );
             view.cache = interface.into_cache();
             // Hover and press states change how widgets look.
             view.dirty = true;
@@ -1345,6 +1387,47 @@ mod tests {
             vec![
                 Message::Typed("ש".into()),
                 Message::Typed("שa".into()),
+                Message::Typed("ש".into()),
+            ]
+        );
+    }
+
+    fn ctrl(raw_code: u32, keysym: Keysym) -> super::Input {
+        let event = keys::key_event(
+            Press::Down,
+            raw_code,
+            keysym,
+            None,
+            keys::modifiers(true, false, false, false),
+        );
+        (
+            iced_core::Event::Keyboard(event),
+            iced_core::mouse::Cursor::Unavailable,
+        )
+    }
+
+    #[test]
+    fn cut_text_can_be_pasted_back() {
+        let mut renderer = renderer();
+        let mut input = tap(Point::new(50.0, 10.0));
+        input.push(key(30, Keysym::hebrew_shin, "ש"));
+        // Ctrl+A, Ctrl+X, Ctrl+V, on the Hebrew layout. Fields learn that
+        // Ctrl is held from the modifier event, as the runtime sends it.
+        input.push((
+            iced_core::Event::Keyboard(iced_core::keyboard::Event::ModifiersChanged(
+                keys::modifiers(true, false, false, false),
+            )),
+            iced_core::mouse::Cursor::Unavailable,
+        ));
+        input.push(ctrl(30, Keysym::hebrew_shin));
+        input.push(ctrl(45, Keysym::hebrew_samekh));
+        input.push(ctrl(47, Keysym::hebrew_he));
+        let messages = feed(&mut renderer, one_field(""), SIZE, &input);
+        assert_eq!(
+            messages,
+            vec![
+                Message::Typed("ש".into()),
+                Message::Typed(String::new()),
                 Message::Typed("ש".into()),
             ]
         );
