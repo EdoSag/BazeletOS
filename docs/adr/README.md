@@ -15,4 +15,4 @@ Copy [`template.md`](template.md) to start a new record.
 | [0004](0004-ui-toolkit-and-font.md) | UI toolkit and bundled font | Accepted |
 | [0005](0005-shell-and-session-lock.md) | The shell is a client, and the session starts locked | Accepted |
 | [0006](0006-lock-screen-passcode.md) | A PIN on the lock screen, checked by a separate auth service | Accepted |
-| [0007](0007-home-and-open-apps.md) | Going home and switching apps: a bottom bar and a list of open apps | Proposed |
+| [0007](0007-home-and-open-apps.md) | Going home and switching apps: a bottom bar and a list of open apps | Accepted |
