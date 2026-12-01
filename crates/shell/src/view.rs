@@ -1,18 +1,19 @@
-//! The home screen.
+//! The home screen, the list of open apps, and the bar along the bottom.
 //!
 //! Everything here is written in reading order and placed through
 //! `ui::widget`, so the same code gives the English and the Hebrew layout.
 
-use i18n::{Text, messages, tr};
-use iced_core::{Alignment, Background, Border, Color, Length, Theme};
-use iced_widget::{Column, Space, button, column, container};
+use control::AppEntry;
+use i18n::{Text, isolate_unknown, messages, tr};
+use iced_core::{Alignment, Background, Border, Color, Length, Padding, Theme};
+use iced_widget::{Column, Space, button, column, container, scrollable};
 use ui::{
     Edge, Element, Insets,
     runtime::FONT_BOLD,
     widget::{align, label, padding, row, small_button},
 };
 
-use crate::model::{Message, Model};
+use crate::model::{Message, Model, Screen};
 
 /// Apps per row of the grid.
 const COLUMNS: usize = 4;
@@ -79,7 +80,95 @@ fn tile<'a>(model: &Model, index: usize) -> Element<'a, Message> {
     .into()
 }
 
-/// The home screen: a bar with the lock and language buttons, and the apps.
+/// One open app in the list: its title, which switches to it, and a Close
+/// button at the end of the line.
+fn open_app<'a>(model: &Model, entry: &AppEntry) -> Element<'a, Message> {
+    let direction = model.locale.direction();
+    // Apps choose their own titles: isolated, a title cannot reorder the
+    // interface text around it.
+    let title = isolate_unknown(&entry.title);
+    let switch = button(
+        container(align(direction, Edge::Start, label(title).size(16))).center_y(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(ui::MIN_TOUCH_TARGET + 8.0)
+    .padding([0, 12])
+    .style(button::secondary)
+    .on_press(Message::Switch(entry.id));
+    row(
+        direction,
+        vec![
+            switch.into(),
+            Space::new().width(8).into(),
+            small_button(
+                tr(model.locale, Text::Close),
+                14.0,
+                Message::CloseApp(entry.id),
+            )
+            .style(button::text)
+            .into(),
+        ],
+    )
+    .into()
+}
+
+/// The open apps, most recently used first, or a note that there are none.
+fn open_apps(model: &Model) -> Element<'_, Message> {
+    let direction = model.locale.direction();
+    let heading = align(
+        direction,
+        Edge::Start,
+        label(tr(model.locale, Text::OpenApps))
+            .size(18)
+            .font(FONT_BOLD),
+    );
+    let body: Element<'_, Message> = if model.open.is_empty() {
+        align(
+            direction,
+            Edge::Start,
+            label(tr(model.locale, Text::NoOpenApps)).size(15),
+        )
+        .into()
+    } else {
+        let list = Column::with_children(model.open.iter().map(|entry| open_app(model, entry)))
+            .spacing(10);
+        scrollable(list).height(Length::Fill).into()
+    };
+    column![heading, Space::new().height(14), body].into()
+}
+
+/// The bar along the bottom edge: Home, and the list of open apps. It sits
+/// above apps, so these always work while the session is unlocked.
+pub fn bar(model: &Model) -> Element<'_, Message> {
+    let direction = model.locale.direction();
+    let item = |text: Text, message: Message| -> Element<'_, Message> {
+        button(container(label(tr(model.locale, text)).size(15)).center(Length::Fill))
+            .width(Length::FillPortion(1))
+            .height(Length::Fill)
+            .style(button::text)
+            .on_press(message)
+            .into()
+    };
+    container(row(
+        direction,
+        vec![
+            item(Text::Home, Message::Home),
+            item(Text::OpenApps, Message::OpenApps),
+        ],
+    ))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(|theme: &Theme| container::Style {
+        background: Some(Background::Color(
+            theme.extended_palette().background.weak.color,
+        )),
+        ..container::Style::default()
+    })
+    .into()
+}
+
+/// The home screen: a bar with the lock and language buttons, and the apps
+/// or the list of open apps.
 pub fn home(model: &Model) -> Element<'_, Message> {
     let direction = model.locale.direction();
 
@@ -105,7 +194,11 @@ pub fn home(model: &Model) -> Element<'_, Message> {
         grid = grid.push(row(direction, cells).align_y(Alignment::Start));
     }
 
-    let mut content = column![bar, Space::new().height(28), grid];
+    let main: Element<'_, Message> = match model.screen {
+        Screen::Grid => grid.into(),
+        Screen::OpenApps => open_apps(model),
+    };
+    let mut content = column![bar, Space::new().height(28), main];
     if model.launch_failed {
         content = content.push(Space::new().height(20)).push(
             container(align(
@@ -124,7 +217,14 @@ pub fn home(model: &Model) -> Element<'_, Message> {
             }),
         );
     }
-    content.padding(MARGIN).into()
+    // The bar covers the bottom of the screen, so the content stops above
+    // it: the last row of a long list can still be scrolled into view.
+    content
+        .padding(Padding {
+            bottom: MARGIN + ui::runtime::BAR_HEIGHT as f32,
+            ..Padding::new(MARGIN)
+        })
+        .into()
 }
 
 #[cfg(test)]
@@ -133,8 +233,11 @@ mod tests {
 
     use i18n::Locale;
 
+    use iced_core::mouse;
+
     use super::*;
     use crate::apps::App;
+    use crate::model::Screen;
 
     const SIZE: (u32, u32) = (400, 800);
 
@@ -240,6 +343,152 @@ mod tests {
                 "{locale:?}"
             );
             assert!(tap(locale, MARGIN + column * 2.5, icon_y).is_empty());
+        }
+    }
+
+    fn tap_on(element: Element<'_, Message>, size: (u32, u32), x: f32, y: f32) -> Vec<Message> {
+        let mut renderer = ui::runtime::renderer();
+        ui::runtime::feed(
+            &mut renderer,
+            element,
+            size,
+            &ui::runtime::tap(iced_core::Point::new(x, y)),
+        )
+    }
+
+    /// x counted from the start edge: the left in English, the right in
+    /// Hebrew.
+    fn from_start(locale: Locale, x: f32) -> f32 {
+        match locale.direction() {
+            i18n::Direction::Ltr => x,
+            i18n::Direction::Rtl => SIZE.0 as f32 - x,
+        }
+    }
+
+    fn with_open_apps(locale: Locale) -> Model {
+        let mut model = model(locale);
+        model.screen = Screen::OpenApps;
+        model.set_open(vec![
+            AppEntry {
+                id: 5,
+                shown: false,
+                title: "Terminal".to_owned(),
+            },
+            AppEntry {
+                id: 2,
+                shown: false,
+                title: "About".to_owned(),
+            },
+        ]);
+        model
+    }
+
+    #[test]
+    fn the_bar_puts_home_at_the_start_in_both_languages() {
+        let bar_size = (SIZE.0, ui::runtime::BAR_HEIGHT);
+        let middle = ui::runtime::BAR_HEIGHT as f32 / 2.0;
+        for locale in Locale::ALL {
+            let model = model(locale);
+            let quarter = SIZE.0 as f32 / 4.0;
+            assert_eq!(
+                tap_on(bar(&model), bar_size, from_start(locale, quarter), middle),
+                vec![Message::Home],
+                "{locale:?}"
+            );
+            assert_eq!(
+                tap_on(
+                    bar(&model),
+                    bar_size,
+                    from_start(locale, 3.0 * quarter),
+                    middle
+                ),
+                vec![Message::OpenApps],
+                "{locale:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_open_apps_switch_and_close_by_touch_in_both_languages() {
+        // The list starts below the top bar and the heading; the first row
+        // is about 52 pixels tall.
+        let first_row = MARGIN + ui::MIN_TOUCH_TARGET + 28.0 + 27.0 + 14.0 + 26.0;
+        let second_row = first_row + 52.0 + 10.0;
+        for locale in Locale::ALL {
+            let model = with_open_apps(locale);
+            let title_x = from_start(locale, MARGIN + 40.0);
+            let close_x = from_start(locale, SIZE.0 as f32 - MARGIN - 20.0);
+            assert_eq!(
+                tap_on(home(&model), SIZE, title_x, first_row),
+                vec![Message::Switch(5)],
+                "{locale:?}"
+            );
+            assert_eq!(
+                tap_on(home(&model), SIZE, title_x, second_row),
+                vec![Message::Switch(2)],
+                "{locale:?}"
+            );
+            assert_eq!(
+                tap_on(home(&model), SIZE, close_x, first_row),
+                vec![Message::CloseApp(5)],
+                "{locale:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_open_app_can_be_reached_above_the_bar() {
+        // Enough apps to need scrolling. Scroll the list as far down as it
+        // goes, then tap just above the bar: that must be the last app.
+        let mut model = model(Locale::En);
+        model.screen = Screen::OpenApps;
+        model.set_open(
+            (1..=20)
+                .map(|id| AppEntry {
+                    id,
+                    shown: false,
+                    title: format!("App {id}"),
+                })
+                .collect(),
+        );
+        let x = MARGIN + 40.0;
+        let over_list = mouse::Cursor::Available(iced_core::Point::new(x, 400.0));
+        let scroll = (
+            iced_core::Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -5000.0 },
+            }),
+            over_list,
+        );
+        let above_bar = SIZE.1 as f32 - ui::runtime::BAR_HEIGHT as f32 - MARGIN - 20.0;
+        let mut input = vec![scroll];
+        input.extend(ui::runtime::tap(iced_core::Point::new(x, above_bar)));
+        let mut renderer = ui::runtime::renderer();
+        let messages = ui::runtime::feed(&mut renderer, home(&model), SIZE, &input);
+        assert_eq!(messages.last(), Some(&Message::Switch(20)), "{messages:?}");
+    }
+
+    #[test]
+    fn every_screen_draws_in_both_languages() {
+        for locale in Locale::ALL {
+            let mut empty = model(locale);
+            empty.screen = Screen::OpenApps;
+            for model in [with_open_apps(locale), empty] {
+                let pixels = render(home(&model));
+                let background = &pixels[..4];
+                assert!(pixels.chunks_exact(4).any(|pixel| pixel != background));
+            }
+            let mut renderer = ui::runtime::renderer();
+            let pixels = ui::runtime::render(
+                &mut renderer,
+                &ui::runtime::theme(),
+                bar(&model(locale)),
+                (SIZE.0, ui::runtime::BAR_HEIGHT),
+                1,
+            );
+            assert_eq!(
+                pixels.len(),
+                (SIZE.0 * ui::runtime::BAR_HEIGHT * 4) as usize
+            );
         }
     }
 

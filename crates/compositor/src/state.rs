@@ -36,7 +36,10 @@ use smithay::{
     },
 };
 
-use crate::{session::Session, touch::MouseAsFinger};
+use control::{AppEntry, AppId};
+use smithay::wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData};
+
+use crate::{apps::Apps, session::Session, touch::MouseAsFinger};
 
 /// Everything the compositor keeps between events.
 pub struct State {
@@ -49,8 +52,11 @@ pub struct State {
     /// Stops the event loop.
     pub loop_signal: LoopSignal,
 
-    /// App windows, bottom to top.
+    /// The app on screen, if any. Only the shown app is in the space; the
+    /// others keep running out of sight.
     pub space: Space<Window>,
+    /// Every open app, shown or not.
+    pub apps: Apps<Window>,
     /// Open popups, such as menus.
     pub popups: PopupManager,
 
@@ -130,6 +136,27 @@ pub fn is_lock_screen(client: &Client) -> bool {
     role(client) == ClientRole::LockScreen
 }
 
+/// A window's title, or its app ID if it has none, cut to fit a line of the
+/// shell's protocol. Apps choose their titles, so this is untrusted text.
+fn window_title(window: &Window) -> String {
+    let Some(toplevel) = window.toplevel() else {
+        return String::new();
+    };
+    let (title, app_id) = with_states(toplevel.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .and_then(|data| data.lock().ok())
+            .map(|data| (data.title.clone(), data.app_id.clone()))
+            .unwrap_or_default()
+    });
+    let text = title
+        .filter(|t| !t.trim().is_empty())
+        .or(app_id)
+        .unwrap_or_default();
+    control::safe_title(&text, control::MAX_LINE)
+}
+
 /// Whether a surface has a buffer attached, that is, has drawn something.
 fn is_mapped(surface: &WlSurface) -> bool {
     with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
@@ -176,6 +203,7 @@ impl State {
             display_handle,
             loop_signal,
             space: Space::default(),
+            apps: Apps::default(),
             popups: PopupManager::default(),
             session: Session::new(),
             lock_holder: None,
@@ -207,8 +235,17 @@ impl State {
         Some(Rectangle::new(geometry.loc + zone.loc, zone.size))
     }
 
-    /// Makes a window fill the app area, the way apps do on a phone.
+    /// Makes a window fill the app area, the way apps do on a phone, and
+    /// puts it on screen.
     pub fn fit_window(&mut self, window: &Window, activate: bool) {
+        let Some(area) = self.app_area() else { return };
+        self.size_window(window);
+        self.space.map_element(window.clone(), area.loc, activate);
+    }
+
+    /// Tells a window the size of the app area, without putting it on
+    /// screen.
+    fn size_window(&self, window: &Window) {
         let Some(area) = self.app_area() else { return };
         if let Some(toplevel) = window.toplevel() {
             toplevel.with_pending_state(|state| {
@@ -220,17 +257,87 @@ impl State {
                 toplevel.send_pending_configure();
             }
         }
-        self.space.map_element(window.clone(), area.loc, activate);
     }
 
     /// Re-applies sizes after the output changed size.
     pub fn output_resized(&mut self) {
         let Some(output) = self.output() else { return };
         layer_map_for_output(&output).arrange();
-        for window in self.space.elements().cloned().collect::<Vec<_>>() {
-            self.fit_window(&window, false);
-        }
+        self.refit_apps();
         self.configure_lock_surface();
+    }
+
+    /// Gives every app the current app area, after it changed.
+    pub fn refit_apps(&mut self) {
+        for window in self.apps.windows() {
+            self.size_window(window);
+        }
+        if let (Some(window), Some(area)) = (self.apps.shown().cloned(), self.app_area()) {
+            self.space.map_element(window, area.loc, false);
+        }
+    }
+
+    /// Puts the shown app on screen and takes every other app off it, then
+    /// moves the keyboard and pointer to match. A finger still down on an
+    /// app that leaves the screen is cancelled, so a hidden app cannot go
+    /// on following it or act on its lift.
+    pub fn show_apps_on_screen(&mut self) {
+        let shown = self.apps.shown().cloned();
+        let on_screen: Vec<Window> = self.space.elements().cloned().collect();
+        let mut hid_one = false;
+        for window in on_screen {
+            if Some(&window) != shown.as_ref() {
+                self.space.unmap_elem(&window);
+                hid_one = true;
+            }
+        }
+        if hid_one {
+            self.cancel_touches();
+        }
+        if let Some(window) = shown {
+            self.fit_window(&window, true);
+        }
+        self.refresh_focus();
+        self.refresh_pointer_focus();
+    }
+
+    /// Shows the home screen; open apps keep running. Refused while locked.
+    pub fn go_home(&mut self) {
+        if self.session.is_locked() {
+            return;
+        }
+        self.apps.go_home();
+        self.show_apps_on_screen();
+    }
+
+    /// Brings an open app to the front. Refused while locked.
+    pub fn show_app(&mut self, id: AppId) {
+        if self.session.is_locked() || !self.apps.show(id) {
+            return;
+        }
+        self.show_apps_on_screen();
+    }
+
+    /// Asks an open app to close. Refused while locked.
+    pub fn close_app(&mut self, id: AppId) {
+        if self.session.is_locked() {
+            return;
+        }
+        if let Some(toplevel) = self.apps.window(id).and_then(|w| w.toplevel()) {
+            toplevel.send_close();
+        }
+    }
+
+    /// The open apps as the shell is told about them.
+    pub fn app_entries(&self) -> Vec<AppEntry> {
+        self.apps
+            .list()
+            .map(|(id, window, shown)| AppEntry {
+                id,
+                shown,
+                title: window_title(window),
+            })
+            .collect()
     }
 
     /// Tells the lock screen how large its surface must be.
@@ -354,9 +461,9 @@ impl State {
             .or_else(|| layer_under(Layer::Background))
     }
 
-    /// Asks the app on top to close.
+    /// Asks the app on screen to close.
     pub fn close_top_window(&mut self) {
-        if let Some(toplevel) = self.space.elements().last().and_then(|w| w.toplevel()) {
+        if let Some(toplevel) = self.apps.shown().and_then(|w| w.toplevel()) {
             toplevel.send_close();
         }
     }

@@ -85,8 +85,8 @@ impl CompositorHandler for State {
 
 impl State {
     fn window_for(&self, surface: &WlSurface) -> Option<Window> {
-        self.space
-            .elements()
+        self.apps
+            .windows()
             .find(|window| {
                 window
                     .toplevel()
@@ -150,9 +150,7 @@ impl State {
 
         if changed {
             // A layer surface reserved or released space, so apps get a new size.
-            for window in self.space.elements().cloned().collect::<Vec<_>>() {
-                self.fit_window(&window, false);
-            }
+            self.refit_apps();
         }
     }
 }
@@ -216,16 +214,18 @@ impl XdgShellHandler for State {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let window = Window::new_wayland_window(surface);
-        // The window gets the keyboard once it has drawn its first frame.
-        self.fit_window(&window, true);
+        // A new app is shown at once, in front of whatever was there. It
+        // gets the keyboard once it has drawn its first frame.
+        self.apps.add(window);
+        self.show_apps_on_screen();
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for(surface.wl_surface()) {
+            self.apps.remove(&window);
             self.space.unmap_elem(&window);
         }
-        self.refresh_focus();
-        self.refresh_pointer_focus();
+        self.show_apps_on_screen();
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {

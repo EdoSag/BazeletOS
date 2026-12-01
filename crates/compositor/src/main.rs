@@ -7,6 +7,7 @@
 //! Arguments: `--shell <path>` runs a different shell program, and
 //! `--touch` makes the mouse act as a finger on a touch screen.
 
+mod apps;
 mod backend;
 mod children;
 mod handlers;
@@ -21,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use control::{Reply, Request, ShellRequest};
+use control::{AppEntry, Reply, Request, ShellNotice, ShellRequest};
 use smithay::{
     reexports::{
         calloop::{
@@ -47,6 +48,8 @@ pub struct Loop {
     auth: Supervised,
     lock_screen: Supervised,
     shell: Supervised,
+    /// The app list last sent to the shell, and to which run of it.
+    apps_sent: Option<(u64, Vec<AppEntry>)>,
 }
 
 /// How often the compositor checks that its programs are still running.
@@ -70,6 +73,30 @@ impl Loop {
                 .ensure_running(display, socket, &self.handle);
         }
         self.shell.ensure_running(display, socket, &self.handle);
+    }
+
+    /// Tells the shell about the open apps if they changed since it was
+    /// last told, or if it is a new run of the shell.
+    fn send_app_list(&mut self) {
+        let Some(generation) = self.shell.generation() else {
+            return;
+        };
+        let entries = self.state.app_entries();
+        if self
+            .apps_sent
+            .as_ref()
+            .is_some_and(|(sent_to, sent)| *sent_to == generation && *sent == entries)
+        {
+            return;
+        }
+        let mut message: String = entries
+            .iter()
+            .map(|entry| ShellNotice::App(entry.clone()).encode())
+            .collect();
+        message.push_str(&ShellNotice::End.encode());
+        if self.shell.send(&message) {
+            self.apps_sent = Some((generation, entries));
+        }
     }
 
     fn child(&mut self, role: Role) -> &mut Supervised {
@@ -135,6 +162,10 @@ impl Loop {
                     self.state.lock_now();
                     self.ensure_children();
                 }
+                // The state refuses these while the session is locked.
+                Some(ShellRequest::Home) => self.state.go_home(),
+                Some(ShellRequest::Show(id)) => self.state.show_app(id),
+                Some(ShellRequest::Close(id)) => self.state.close_app(id),
                 None => tracing::warn!("the shell sent something that is not a request"),
             },
         }
@@ -201,8 +232,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         auth: Supervised::new(Role::Auth, beside_us("authd")?),
         lock_screen: Supervised::new(Role::LockScreen, beside_us("lockscreen")?),
         shell: Supervised::new(Role::Shell, shell_program),
+        apps_sent: None,
     };
     event_loop.run(None, &mut data, |data| {
+        data.send_app_list();
         let _ = data.display.flush_clients();
     })?;
 

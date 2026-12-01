@@ -57,13 +57,21 @@ pub enum Text {
     Version,
     /// About: what this build is.
     AboutBody,
-    /// A button that closes the current app.
+    /// A button that closes the current app, or an app in the list of
+    /// open apps.
     Close,
+    /// The bottom bar: the button that shows the home screen.
+    Home,
+    /// The bottom bar: the button that shows the open apps. Also their
+    /// heading.
+    OpenApps,
+    /// Shown in place of the list when no app is open.
+    NoOpenApps,
 }
 
 impl Text {
     /// Every text, for tests.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 27] = [
         Self::EnterPin,
         Self::ChoosePin,
         Self::ConfirmPin,
@@ -88,6 +96,9 @@ impl Text {
         Self::Version,
         Self::AboutBody,
         Self::Close,
+        Self::Home,
+        Self::OpenApps,
+        Self::NoOpenApps,
     ];
 }
 
@@ -122,6 +133,9 @@ pub const fn tr(locale: Locale, text: Text) -> &'static str {
                 "An early development build. It runs in a window on a desktop and is not ready for a phone."
             }
             Text::Close => "Close",
+            Text::Home => "Home",
+            Text::OpenApps => "Open apps",
+            Text::NoOpenApps => "No apps are open",
         },
         Locale::He => match text {
             Text::EnterPin => "יש להזין את הקוד",
@@ -150,6 +164,9 @@ pub const fn tr(locale: Locale, text: Text) -> &'static str {
                 "גרסת פיתוח מוקדמת. היא פועלת בחלון על מחשב שולחני ואינה מוכנה לטלפון."
             }
             Text::Close => "סגירה",
+            Text::Home => "בית",
+            Text::OpenApps => "יישומים פתוחים",
+            Text::NoOpenApps => "אין יישומים פתוחים",
         },
     }
 }

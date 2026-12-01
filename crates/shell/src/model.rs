@@ -1,5 +1,6 @@
 //! What the home screen knows and how it reacts, apart from drawing.
 
+use control::{AppEntry, AppId, ShellRequest};
 use i18n::Locale;
 
 use crate::apps::App;
@@ -13,6 +14,14 @@ pub enum Message {
     SwitchLanguage,
     /// Pressed the app at this position in the grid.
     Launch(usize),
+    /// Pressed Home on the bar.
+    Home,
+    /// Pressed Open apps on the bar.
+    OpenApps,
+    /// Picked an open app from the list.
+    Switch(AppId),
+    /// Pressed Close next to an open app.
+    CloseApp(AppId),
 }
 
 /// What the shell must do after a message.
@@ -20,10 +29,19 @@ pub enum Message {
 pub enum Effect {
     /// Nothing outside the model.
     None,
-    /// Ask the compositor to lock the session.
-    Lock,
+    /// Ask the compositor for something.
+    Ask(ShellRequest),
     /// Start an app.
     Launch(App),
+}
+
+/// What the home screen shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    /// The grid of apps to start.
+    Grid,
+    /// The apps that are open, to switch to or close.
+    OpenApps,
 }
 
 /// The home screen's state.
@@ -35,6 +53,11 @@ pub struct Model {
     pub apps: Vec<App>,
     /// Whether the last app launch failed.
     pub launch_failed: bool,
+    /// What the home screen shows.
+    pub screen: Screen,
+    /// The open apps, most recently used first, as the compositor last
+    /// said.
+    pub open: Vec<AppEntry>,
 }
 
 impl Model {
@@ -44,10 +67,15 @@ impl Model {
             locale,
             apps,
             launch_failed: false,
+            screen: Screen::Grid,
+            open: Vec::new(),
         }
     }
 
     /// Applies a message and says what to do next.
+    ///
+    /// While the session is locked the compositor gives the home screen and
+    /// the bar no input, and refuses these requests anyway.
     pub fn update(&mut self, message: Message) -> Effect {
         match message {
             Message::SwitchLanguage => {
@@ -56,15 +84,35 @@ impl Model {
             }
             Message::Lock => {
                 self.launch_failed = false;
-                Effect::Lock
+                Effect::Ask(ShellRequest::Lock)
             }
-            // While the session is locked the compositor gives the home
-            // screen no input, so a launch cannot happen then.
             Message::Launch(index) => match self.apps.get(index) {
                 Some(app) => Effect::Launch(app.clone()),
                 None => Effect::None,
             },
+            Message::Home => {
+                self.screen = Screen::Grid;
+                Effect::Ask(ShellRequest::Home)
+            }
+            // The list is on the home screen, so the app in front goes away
+            // first. It keeps running.
+            Message::OpenApps => {
+                self.screen = Screen::OpenApps;
+                self.launch_failed = false;
+                Effect::Ask(ShellRequest::Home)
+            }
+            Message::Switch(id) => {
+                // Back to the grid, for when the user next comes home.
+                self.screen = Screen::Grid;
+                Effect::Ask(ShellRequest::Show(id))
+            }
+            Message::CloseApp(id) => Effect::Ask(ShellRequest::Close(id)),
         }
+    }
+
+    /// The compositor sent a new list of open apps.
+    pub fn set_open(&mut self, open: Vec<AppEntry>) {
+        self.open = open;
     }
 }
 
@@ -98,7 +146,7 @@ mod tests {
     fn lock_asks_the_compositor() {
         let mut model = model();
         model.launch_failed = true;
-        assert_eq!(model.update(Message::Lock), Effect::Lock);
+        assert_eq!(model.update(Message::Lock), Effect::Ask(ShellRequest::Lock));
         assert!(!model.launch_failed);
     }
 
@@ -109,5 +157,47 @@ mod tests {
         assert_eq!(model.locale, Locale::He);
         model.update(Message::SwitchLanguage);
         assert_eq!(model.locale, Locale::En);
+    }
+
+    #[test]
+    fn home_goes_back_to_the_grid() {
+        let mut model = model();
+        model.screen = Screen::OpenApps;
+        assert_eq!(model.update(Message::Home), Effect::Ask(ShellRequest::Home));
+        assert_eq!(model.screen, Screen::Grid);
+    }
+
+    #[test]
+    fn open_apps_shows_the_list_on_the_home_screen() {
+        let mut model = model();
+        model.launch_failed = true;
+        assert_eq!(
+            model.update(Message::OpenApps),
+            Effect::Ask(ShellRequest::Home)
+        );
+        assert_eq!(model.screen, Screen::OpenApps);
+        assert!(!model.launch_failed);
+    }
+
+    #[test]
+    fn switching_shows_the_app_and_resets_the_home_screen() {
+        let mut model = model();
+        model.update(Message::OpenApps);
+        assert_eq!(
+            model.update(Message::Switch(3)),
+            Effect::Ask(ShellRequest::Show(3))
+        );
+        assert_eq!(model.screen, Screen::Grid);
+    }
+
+    #[test]
+    fn closing_an_app_keeps_the_list_up() {
+        let mut model = model();
+        model.update(Message::OpenApps);
+        assert_eq!(
+            model.update(Message::CloseApp(3)),
+            Effect::Ask(ShellRequest::Close(3))
+        );
+        assert_eq!(model.screen, Screen::OpenApps);
     }
 }

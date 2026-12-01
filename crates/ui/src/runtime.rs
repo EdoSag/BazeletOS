@@ -91,6 +91,8 @@ pub const FONT_BOLD: Font = Font {
 const FONT_REGULAR_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Heebo-Regular.ttf");
 const FONT_BOLD_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Heebo-Bold.ttf");
 const TEXT_SIZE: f32 = 16.0;
+/// The height of the bar along the bottom edge, in logical pixels.
+pub const BAR_HEIGHT: u32 = 56;
 /// The size of an app window before the compositor says otherwise.
 const DEFAULT_WINDOW_SIZE: (u32, u32) = (400, 800);
 
@@ -279,6 +281,9 @@ pub enum Role {
     Lock,
     /// The home screen. Sits behind all apps.
     Home,
+    /// The bar along the bottom edge, above apps, with the buttons that go
+    /// home and show the open apps. Apps are sized to leave it room.
+    Bar,
     /// An ordinary app window.
     Window,
 }
@@ -355,7 +360,8 @@ pub trait Program {
 pub enum Kind {
     /// An app with one window.
     App,
-    /// The home screen, behind all apps. Needs the shell's connection.
+    /// The home screen behind all apps, and the bar above them along the
+    /// bottom edge. Needs the shell's connection.
     Home,
     /// The lock screen. Takes the session lock as soon as it starts, and
     /// stops if it cannot. Needs the lock screen's connection.
@@ -447,6 +453,21 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
             runtime
                 .views
                 .push(View::new(Role::Home, Keep::Layer(layer)));
+
+            let surface = runtime.compositor.create_surface(&qh);
+            let bar = layers.create_layer_surface(
+                &qh,
+                surface,
+                Layer::Top,
+                Some(format!("{}.Bar", config.app_id)),
+                Some(&output),
+            );
+            bar.set_anchor(Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            bar.set_size(0, BAR_HEIGHT);
+            bar.set_exclusive_zone(BAR_HEIGHT as i32);
+            bar.set_keyboard_interactivity(KeyboardInteractivity::None);
+            bar.commit();
+            runtime.views.push(View::new(Role::Bar, Keep::Layer(bar)));
         }
     }
 

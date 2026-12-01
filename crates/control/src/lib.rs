@@ -7,7 +7,8 @@
 //!
 //! Messages are short lines of ASCII text. The lock screen sends a
 //! [`Request`], the compositor passes it to `authd`, and `authd`'s [`Reply`]
-//! comes back the same way. The shell can only send [`ShellRequest`]s.
+//! comes back the same way. The shell can only send [`ShellRequest`]s, and
+//! the compositor tells it about open apps with [`ShellNotice`]s.
 
 use std::{
     io::{self, Read, Write},
@@ -207,27 +208,147 @@ impl Reply {
     }
 }
 
+/// Identifies an open app window. The compositor hands these out; they are
+/// not reused while the compositor runs.
+pub type AppId = u32;
+
 /// What the shell may ask the compositor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellRequest {
-    /// Lock the session now.
+    /// Lock the session.
     Lock,
+    /// Show the home screen. Open apps keep running behind it.
+    Home,
+    /// Bring this app to the front.
+    Show(AppId),
+    /// Ask this app to close.
+    Close(AppId),
 }
 
 impl ShellRequest {
     /// The request as one line, newline included.
     #[must_use]
-    pub const fn encode(self) -> &'static str {
+    pub fn encode(self) -> String {
         match self {
-            Self::Lock => "lock\n",
+            Self::Lock => "lock\n".to_owned(),
+            Self::Home => "home\n".to_owned(),
+            Self::Show(id) => format!("show {id}\n"),
+            Self::Close(id) => format!("close {id}\n"),
         }
     }
 
-    /// Reads a line without its newline.
+    /// Reads a line without its newline. `None` if it is not a request.
     #[must_use]
     pub fn decode(line: &str) -> Option<Self> {
-        (line == "lock").then_some(Self::Lock)
+        let id = strict_number::<AppId>;
+        match line.split_once(' ') {
+            None => match line {
+                "lock" => Some(Self::Lock),
+                "home" => Some(Self::Home),
+                _ => None,
+            },
+            Some(("show", n)) => id(n).map(Self::Show),
+            Some(("close", n)) => id(n).map(Self::Close),
+            Some(_) => None,
+        }
     }
+}
+
+/// Reads a number written the one way `encode` writes it: digits only, no
+/// sign, no leading zero.
+fn strict_number<T: std::str::FromStr>(text: &str) -> Option<T> {
+    let plain = !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'));
+    plain.then(|| text.parse().ok()).flatten()
+}
+
+/// One open app, as the compositor tells the shell about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppEntry {
+    /// Which app.
+    pub id: AppId,
+    /// Whether it is the one on screen.
+    pub shown: bool,
+    /// Its window title, made safe to show: no control characters, and
+    /// short enough to fit on one line of this protocol.
+    pub title: String,
+}
+
+/// What the compositor tells the shell.
+///
+/// The list of open apps is sent whole whenever it changes: one
+/// [`ShellNotice::App`] per app, most recently used first, then
+/// [`ShellNotice::End`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellNotice {
+    /// One open app.
+    App(AppEntry),
+    /// The end of the list.
+    End,
+}
+
+impl ShellNotice {
+    /// The notice as one line, newline included, never longer than
+    /// [`MAX_LINE`]. A title that does not fit is cut at a character
+    /// boundary.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        match self {
+            Self::End => "end\n".to_owned(),
+            Self::App(entry) => {
+                let mut line = format!("app {} {} ", entry.id, u8::from(entry.shown));
+                let room = MAX_LINE - 1 - line.len();
+                line.push_str(&safe_title(&entry.title, room));
+                line.push('\n');
+                line
+            }
+        }
+    }
+
+    /// Reads a line without its newline. `None` if it is not a notice.
+    #[must_use]
+    pub fn decode(line: &str) -> Option<Self> {
+        if line == "end" {
+            return Some(Self::End);
+        }
+        let rest = line.strip_prefix("app ")?;
+        let (id, rest) = rest.split_once(' ')?;
+        let (shown, title) = rest.split_once(' ')?;
+        let shown = match shown {
+            "0" => false,
+            "1" => true,
+            _ => return None,
+        };
+        Some(Self::App(AppEntry {
+            id: strict_number(id)?,
+            shown,
+            title: safe_title(title, MAX_LINE),
+        }))
+    }
+}
+
+/// A window title made safe to send and show: control characters such as
+/// newlines and tabs become spaces, the bidi embedding, override and
+/// isolate characters are dropped, and the text is cut to at most
+/// `max_bytes` at a character boundary. Without those bidi characters a
+/// title cannot break out of the isolation the shell wraps it in, nor
+/// reorder the text around it.
+#[must_use]
+pub fn safe_title(title: &str, max_bytes: usize) -> String {
+    let mut safe = String::with_capacity(max_bytes.min(title.len()));
+    for c in title.chars() {
+        let bidi_control = matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if bidi_control {
+            continue;
+        }
+        let c = if c.is_control() { ' ' } else { c };
+        if safe.len() + c.len_utf8() > max_bytes {
+            break;
+        }
+        safe.push(c);
+    }
+    safe
 }
 
 /// The peer sent a line longer than [`MAX_LINE`] or not valid UTF-8.
@@ -406,13 +527,82 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_can_only_lock() {
-        assert_eq!(
-            ShellRequest::decode(ShellRequest::Lock.encode().trim_end()),
-            Some(ShellRequest::Lock)
-        );
+    fn shell_requests_round_trip() {
+        for request in [
+            ShellRequest::Lock,
+            ShellRequest::Home,
+            ShellRequest::Show(0),
+            ShellRequest::Show(42),
+            ShellRequest::Close(u32::MAX),
+        ] {
+            let line = request.encode();
+            assert!(line.len() <= MAX_LINE);
+            assert_eq!(ShellRequest::decode(line.trim_end()), Some(request));
+        }
+    }
+
+    #[test]
+    fn the_shell_cannot_unlock_or_send_odd_numbers() {
+        for bad in [
+            "show", "show ", "show -1", "show +1", "show 01", "show 1 2", "show x",
+        ] {
+            assert_eq!(ShellRequest::decode(bad), None, "{bad:?}");
+        }
+        assert_eq!(ShellRequest::decode("show 4294967296"), None, "too large");
         assert_eq!(ShellRequest::decode("unlock"), None);
         assert_eq!(ShellRequest::decode("granted"), None);
+    }
+
+    #[test]
+    fn app_notices_round_trip() {
+        let entry = AppEntry {
+            id: 7,
+            shown: true,
+            title: "About BazeletOS".to_owned(),
+        };
+        let line = ShellNotice::App(entry.clone()).encode();
+        assert_eq!(line, "app 7 1 About BazeletOS\n");
+        assert_eq!(
+            ShellNotice::decode(line.trim_end()),
+            Some(ShellNotice::App(entry))
+        );
+        assert_eq!(ShellNotice::decode("end"), Some(ShellNotice::End));
+        assert_eq!(ShellNotice::decode("app 7 2 x"), None);
+        assert_eq!(ShellNotice::decode("app 07 1 x"), None);
+        assert_eq!(ShellNotice::decode("app 7 1"), None);
+    }
+
+    #[test]
+    fn long_and_hostile_titles_are_made_safe() {
+        let entry = AppEntry {
+            id: u32::MAX,
+            shown: false,
+            title: format!("evil\nlock\r\t{}", "א".repeat(100)),
+        };
+        let line = ShellNotice::App(entry).encode();
+        assert!(line.len() <= MAX_LINE, "{} bytes", line.len());
+        assert_eq!(line.matches('\n').count(), 1, "only the final newline");
+        let Some(ShellNotice::App(decoded)) = ShellNotice::decode(line.trim_end()) else {
+            panic!("the line decodes");
+        };
+        assert!(decoded.title.starts_with("evil lock  א"));
+        assert!(decoded.title.chars().all(|c| !c.is_control()));
+        let mut lines = Lines::new();
+        lines.push(line.as_bytes());
+        assert!(lines.next_line().is_ok(), "fits the line limit");
+    }
+
+    #[test]
+    fn titles_are_cut_at_character_boundaries() {
+        assert_eq!(safe_title("אבג", 5), "אב");
+        assert_eq!(safe_title("abc", 3), "abc");
+        assert_eq!(safe_title("abc", 0), "");
+    }
+
+    #[test]
+    fn titles_cannot_carry_bidi_overrides_or_isolates() {
+        let title = "a\u{202e}b\u{2069}c\u{2066}d\u{200f}e";
+        assert_eq!(safe_title(title, 64), "abcd\u{200f}e", "marks are kept");
     }
 
     #[test]
