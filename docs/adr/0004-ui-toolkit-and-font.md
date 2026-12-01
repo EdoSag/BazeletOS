@@ -47,6 +47,8 @@ Use iced for layout, widgets, text and drawing, and our own small runtime
 - The runtime handles a pointer only. Touch, keyboard and text input are
   not implemented yet, so there are no text fields. Touch is needed before
   the shell is usable on a phone.
+  (Update, issue #5: the runtime now handles touch as the toolkit's own
+  touch events. Keyboard and text input are still missing.)
 - We depend on iced's lower-level crates (`iced_core`, `iced_runtime`,
   `iced_widget`, `iced_tiny_skia`) instead of the `iced` crate. Their API
   may change between releases with less notice.

@@ -52,6 +52,7 @@ Then:
 
 ```sh
 cargo xtask run        # start the session in a window
+cargo xtask run --touch  # the same, with the mouse acting as a finger
 cargo xtask check      # fmt, clippy and tests, the same checks CI runs
 cargo xtask reset-pin  # forget the PIN, so the next run asks for a new one
 ```
@@ -68,6 +69,11 @@ On the home screen, press an app to start it. The button in the corner
 switches between English and Hebrew, separately on the lock screen and the
 home screen. **Lock** returns to the lock screen. Ctrl+Alt+Backspace closes the app in front; there is no
 home gesture yet. Closing the window ends the session.
+
+With `--touch`, apps see a touch screen and no mouse: hold the left button
+to put a finger down, move to drag, release to lift it. Use it to check that
+a screen works by touch alone. A real touch screen on the desktop works in
+either mode.
 
 The home screen lists the About app and, if they are installed, a terminal
 (for example `foot`), a file manager and a calculator.
