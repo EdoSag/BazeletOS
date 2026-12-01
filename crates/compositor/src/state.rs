@@ -278,14 +278,21 @@ impl State {
     }
 
     /// Puts the shown app on screen and takes every other app off it, then
-    /// moves the keyboard and pointer to match.
+    /// moves the keyboard and pointer to match. A finger still down on an
+    /// app that leaves the screen is cancelled, so a hidden app cannot go
+    /// on following it or act on its lift.
     pub fn show_apps_on_screen(&mut self) {
         let shown = self.apps.shown().cloned();
         let on_screen: Vec<Window> = self.space.elements().cloned().collect();
+        let mut hid_one = false;
         for window in on_screen {
             if Some(&window) != shown.as_ref() {
                 self.space.unmap_elem(&window);
+                hid_one = true;
             }
+        }
+        if hid_one {
+            self.cancel_touches();
         }
         if let Some(window) = shown {
             self.fit_window(&window, true);
