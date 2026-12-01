@@ -13,6 +13,7 @@
 mod fingers;
 mod keys;
 pub mod runtime;
+mod text_input;
 pub mod widget;
 
 pub use i18n::Direction;

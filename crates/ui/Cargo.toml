@@ -19,6 +19,7 @@ iced_tiny_skia = { version = "0.14.1", default-features = false, features = ["wa
 iced_widget = "0.14.2"
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
 wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
 [lints]
 workspace = true
