@@ -54,7 +54,13 @@ impl Loop {
     fn ensure_children(&mut self) {
         let display = &mut self.state.display_handle;
         let socket = &self.state.socket_name;
-        self.auth.ensure_running(display, socket, &self.handle);
+        if self.auth.ensure_running(display, socket, &self.handle) {
+            // authd died and its closed socket may not have been noticed
+            // yet. Tell the lock screen now, or a request it is waiting on
+            // would never be answered.
+            tracing::warn!("authd stopped and was started again");
+            self.lock_screen.send(&Reply::Failed.encode());
+        }
         if self.state.session.is_locked() {
             self.lock_screen
                 .ensure_running(display, socket, &self.handle);

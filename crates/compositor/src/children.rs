@@ -117,15 +117,26 @@ impl Supervised {
         self.control = None;
     }
 
+    /// Forgets a run that has ended. Returns whether there was one.
+    fn reap_ended(&mut self) -> bool {
+        self.child.is_some() && !self.is_running()
+    }
+
     /// Starts the program if it is not running.
+    ///
+    /// Returns whether an earlier run had ended on its own and is now
+    /// replaced. Whatever that run was doing is lost, and its socket may
+    /// not have been noticed closing yet: once the generation moves on,
+    /// that notice is ignored, so the caller has to handle the loss here.
     pub fn ensure_running(
         &mut self,
         display: &mut DisplayHandle,
         socket_name: &OsString,
         handle: &LoopHandle<'static, Loop>,
-    ) {
-        if self.is_running() {
-            return;
+    ) -> bool {
+        let ended = self.reap_ended();
+        if self.child.is_some() {
+            return false;
         }
         self.generation += 1;
         match self.spawn(display, socket_name, handle) {
@@ -135,6 +146,7 @@ impl Supervised {
                 self.forget();
             }
         }
+        ended
     }
 
     /// Sends one line. A program that does not take it is stopped, and is
@@ -250,5 +262,45 @@ impl Supervised {
         self.child = Some(child);
         self.control = Some(ours);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn supervising(command: &str, args: &[&str]) -> Supervised {
+        let mut supervised = Supervised::new(Role::Auth, PathBuf::from(command));
+        let child = Command::new(command)
+            .args(args)
+            .spawn()
+            .expect("the test program starts");
+        supervised.child = Some(child);
+        supervised.generation = 1;
+        supervised
+    }
+
+    #[test]
+    fn a_run_that_ended_on_its_own_is_reported_once() {
+        let mut supervised = supervising("true", &[]);
+        let _ = supervised.child.as_mut().map(Child::wait);
+        assert!(supervised.reap_ended());
+        assert!(!supervised.is_current(1));
+        assert!(!supervised.reap_ended());
+    }
+
+    #[test]
+    fn a_running_program_is_not_reported() {
+        let mut supervised = supervising("sleep", &["30"]);
+        assert!(!supervised.reap_ended());
+        assert!(supervised.is_current(1));
+        supervised.stop();
+    }
+
+    #[test]
+    fn a_program_the_compositor_stopped_is_not_reported() {
+        let mut supervised = supervising("sleep", &["30"]);
+        supervised.stop();
+        assert!(!supervised.reap_ended());
     }
 }
