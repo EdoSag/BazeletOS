@@ -3,13 +3,13 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, ButtonState, Event, InputBackend, InputEvent, KeyState,
-        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
     },
     input::{
         keyboard::{FilterResult, Keycode, Keysym},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
 };
 
 use control::EditKey;
@@ -23,35 +23,30 @@ enum Shortcut {
     CloseApp,
 }
 
+/// The point in `area` closest to `point`.
+fn keep_inside(point: Point<f64, Logical>, area: Rectangle<f64, Logical>) -> Point<f64, Logical> {
+    (
+        point.x.clamp(area.loc.x, area.loc.x + area.size.w - 1.0),
+        point.y.clamp(area.loc.y, area.loc.y + area.size.h - 1.0),
+    )
+        .into()
+}
+
 impl State {
     /// Handles one input event from the backend.
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event } => self.on_key::<I>(event),
             InputEvent::PointerMotionAbsolute { event } => {
-                let Some(location) = self.screen_location::<I, _>(&event) else {
-                    return;
-                };
-                if let Some(mouse) = &mut self.mouse_as_finger {
-                    if let Some(finger) = mouse.moved(location) {
-                        self.mouse_finger(finger, event.time_msec());
-                    }
-                    return;
+                if let Some(location) = self.screen_location::<I, _>(&event) {
+                    self.pointer_moved(location, event.time_msec());
                 }
-                let under = self.surface_under(location);
-                let Some(pointer) = self.seat.get_pointer() else {
-                    return;
-                };
-                pointer.motion(
-                    self,
-                    under,
-                    &MotionEvent {
-                        location,
-                        serial: SERIAL_COUNTER.next_serial(),
-                        time: event.time_msec(),
-                    },
-                );
-                pointer.frame(self);
+            }
+            // A mouse that reports how far it moved, not where it is.
+            InputEvent::PointerMotion { event } => {
+                if let Some(location) = self.moved_by(event.delta()) {
+                    self.pointer_moved(location, event.time_msec());
+                }
             }
             InputEvent::PointerButton { event } => {
                 if let Some(mouse) = &mut self.mouse_as_finger {
@@ -123,6 +118,46 @@ impl State {
             InputEvent::TouchFrame { .. } => self.touch_frame(),
             _ => {}
         }
+    }
+
+    /// The mouse is now at `location` on the screen.
+    fn pointer_moved(&mut self, location: Point<f64, Logical>, time: u32) {
+        self.cursor = Some(location);
+        if let Some(mouse) = &mut self.mouse_as_finger {
+            if let Some(finger) = mouse.moved(location) {
+                self.mouse_finger(finger, time);
+            }
+            return;
+        }
+        let under = self.surface_under(location);
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        pointer.motion(
+            self,
+            under,
+            &MotionEvent {
+                location,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// Where the mouse is after moving by `delta`, kept on the screen. It
+    /// starts in the middle.
+    fn moved_by(&self, delta: Point<f64, Logical>) -> Option<Point<f64, Logical>> {
+        let output = self.output()?;
+        let screen = self.space.output_geometry(&output)?.to_f64();
+        let from = self.cursor.unwrap_or_else(|| {
+            (
+                screen.loc.x + screen.size.w / 2.0,
+                screen.loc.y + screen.size.h / 2.0,
+            )
+                .into()
+        });
+        Some(keep_inside(from + delta, screen))
     }
 
     fn on_key<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
@@ -277,5 +312,19 @@ impl State {
             },
         );
         pointer.frame(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mouse_stays_on_the_screen() {
+        let screen = Rectangle::new((0.0, 0.0).into(), (400.0, 800.0).into());
+        let inside = |x: f64, y: f64| keep_inside((x, y).into(), screen);
+        assert_eq!(inside(10.0, 20.0), (10.0, 20.0).into());
+        assert_eq!(inside(-5.0, 900.0), (0.0, 799.0).into());
+        assert_eq!(inside(400.0, -1.0), (399.0, 0.0).into());
     }
 }

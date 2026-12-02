@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=BazeletOS
+Comment=BazeletOS shell
+Exec=bazeletos-session
+Type=Application

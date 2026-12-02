@@ -14,6 +14,9 @@ i18n.workspace = true
 iced_core = "0.14.0"
 iced_graphics = "0.14.0"
 iced_runtime = "0.14.0"
+# Not used directly. Without a renderer chosen here, iced_widget's default
+# renderer refuses to compile in release builds.
+iced_renderer = { version = "0.14.0", default-features = false, features = ["tiny-skia"] }
 # The renderer always builds its window backend; only Wayland is wanted.
 iced_tiny_skia = { version = "0.14.1", default-features = false, features = ["wayland"] }
 iced_widget = "0.14.2"

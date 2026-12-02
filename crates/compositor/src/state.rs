@@ -99,6 +99,9 @@ pub struct State {
     /// Set by the winit backend, whose touch events need fixing up: see
     /// `touch_location` and `winit_touch_frame` in `input.rs`.
     pub winit_touch: bool,
+    /// Where the mouse is, once a mouse has moved. The screen backend
+    /// draws a cursor there, because no desktop under it does.
+    pub cursor: Option<Point<f64, Logical>>,
 }
 
 /// What rights a client's connection has.
@@ -263,6 +266,7 @@ impl State {
             seat,
             mouse_as_finger: mouse_as_finger.then(MouseAsFinger::default),
             winit_touch: false,
+            cursor: None,
         }
     }
 
