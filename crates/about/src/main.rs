@@ -95,6 +95,7 @@ fn main() -> ExitCode {
         title: tr_name(about.locale, Text::AboutHeading, branding::PRODUCT_NAME),
         tick: None,
         watch: None,
+        wake: None,
     };
     match ui::runtime::run(about, config) {
         Ok(()) => ExitCode::SUCCESS,

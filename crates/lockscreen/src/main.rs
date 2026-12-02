@@ -137,6 +137,7 @@ fn main() -> ExitCode {
         title: branding::PRODUCT_NAME.to_owned(),
         tick: Some(Duration::from_secs(1)),
         watch: Some(watch),
+        wake: None,
     };
     match ui::runtime::run(lock_screen, config) {
         Ok(()) => ExitCode::SUCCESS,

@@ -1,27 +1,87 @@
-//! The system shell: the home screen and the bar along the bottom edge.
+//! The system shell: the home screen, the status bar along the top edge and
+//! the bar along the bottom edge.
 //!
 //! The compositor starts this program, gives it the only connection that may
 //! use layer shell, and a control socket as its standard input. Over that
 //! socket the shell asks the compositor to lock the session, go home, or
 //! show or close an app, and hears which apps are open (ADR 0007). The lock
 //! screen is a separate program (ADR 0006).
+//!
+//! The battery and the network on the status bar come from the power and
+//! network services over D-Bus (ADR 0011). A thread follows them and wakes
+//! the screen when they say something new.
 
 mod apps;
 mod model;
 mod view;
 
 use std::{
+    io::{Read, Write},
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
     process::{Child, ExitCode},
+    sync::mpsc::{Receiver, channel},
     time::Duration,
 };
 
 use control::{AppEntry, Lines, ShellNotice};
 use i18n::Locale;
+use services::{Bus, client::Status};
 use ui::runtime::{Action, Config, Element, Kind, Program, Role};
 
-use crate::model::{Effect, Message, Model};
+use crate::model::{Clock, Effect, Message, Model};
+
+/// The current local time.
+fn now() -> Clock {
+    let now = jiff::ZonedDateTime::now();
+    Clock {
+        hour: now.hour().unsigned_abs(),
+        minute: now.minute().unsigned_abs(),
+    }
+}
+
+/// What the thread that follows the services hands to the screen.
+struct StatusFeed {
+    /// Readings, oldest first.
+    readings: Receiver<Status>,
+    /// Has a byte to read for each reading.
+    wake: UnixStream,
+}
+
+impl StatusFeed {
+    /// Starts following the services. Returns the feed and the file the
+    /// runtime watches for it. Without the services the status bar shows
+    /// the clock alone.
+    fn start() -> Option<(Self, OwnedFd)> {
+        let (ours, theirs) = UnixStream::pair().ok()?;
+        ours.set_nonblocking(true).ok()?;
+        let watch = OwnedFd::from(ours.try_clone().ok()?);
+        let (sender, readings) = channel();
+        let bus = Bus::from_env(|name| std::env::var(name).ok());
+        let mut theirs = theirs;
+        services::client::spawn(bus, move |status| {
+            // If the screen is gone there is nobody to tell.
+            let _ = sender.send(status);
+            let _ = theirs.write_all(&[0]);
+        })
+        .inspect_err(|error| eprintln!("cannot follow the system services: {error}"))
+        .ok()?;
+        Some((
+            Self {
+                readings,
+                wake: ours,
+            },
+            watch,
+        ))
+    }
+
+    /// The newest reading since the last call, if there was one.
+    fn latest(&mut self) -> Option<Status> {
+        let mut spent = [0; 64];
+        while matches!(self.wake.read(&mut spent), Ok(count) if count > 0) {}
+        self.readings.try_iter().last()
+    }
+}
 
 struct Shell {
     model: Model,
@@ -33,6 +93,8 @@ struct Shell {
     lines: Lines,
     /// Open apps heard about so far, until the end of the list arrives.
     incoming: Vec<AppEntry>,
+    /// What the power and network services say, if they can be followed.
+    status: Option<StatusFeed>,
 }
 
 impl Program for Shell {
@@ -41,6 +103,7 @@ impl Program for Shell {
     fn view(&self, role: Role) -> Element<'_, Message> {
         match role {
             Role::Bar => view::bar(&self.model),
+            Role::Status => view::status(&self.model),
             _ => view::home(&self.model),
         }
     }
@@ -98,7 +161,15 @@ impl Program for Shell {
         }
     }
 
+    fn woken(&mut self) -> Vec<Action> {
+        if let Some(status) = self.status.as_mut().and_then(StatusFeed::latest) {
+            self.model.status = status;
+        }
+        Vec::new()
+    }
+
     fn tick(&mut self) {
+        self.model.clock = now();
         // Collect apps that exited, so they do not linger as zombies.
         self.children
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
@@ -125,12 +196,16 @@ fn main() -> ExitCode {
             .inspect_err(|error| eprintln!("cannot watch the control socket: {error}"))
             .ok()
     });
+    let (status, wake) = StatusFeed::start().unzip();
+    let mut model = Model::new(locale, apps);
+    model.clock = now();
     let shell = Shell {
-        model: Model::new(locale, apps),
+        model,
         children: Vec::new(),
         control,
         lines: Lines::new(),
         incoming: Vec::new(),
+        status,
     };
     let config = Config {
         kind: Kind::Home,
@@ -138,6 +213,7 @@ fn main() -> ExitCode {
         title: branding::PRODUCT_NAME.to_owned(),
         tick: Some(Duration::from_secs(1)),
         watch,
+        wake,
     };
     match ui::runtime::run(shell, config) {
         Ok(()) => ExitCode::SUCCESS,

@@ -83,6 +83,7 @@ fn main() -> ExitCode {
         title: id.clone(),
         tick: None,
         watch: None,
+        wake: None,
     };
     match ui::runtime::run(Keyboard { model, control }, config) {
         Ok(()) => ExitCode::SUCCESS,
