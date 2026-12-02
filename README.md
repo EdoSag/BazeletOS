@@ -21,6 +21,7 @@ as your own user, so it protects nothing there.
 | `crates/compositor` | The Wayland compositor, built on Smithay. Runs in a window for now. |
 | `crates/shell` | The home screen. |
 | `crates/lockscreen` | The lock screen: a keypad for the PIN. |
+| `crates/keyboard` | The on-screen keyboard: English and Hebrew, with the Zero-Trust Keyboard's layouts. |
 | `crates/authd` | Checks the PIN (Argon2id) and counts wrong guesses. |
 | `crates/control` | The messages between the compositor and the programs it starts. |
 | `crates/about` | A small About app, the first app built on the system toolkit. |

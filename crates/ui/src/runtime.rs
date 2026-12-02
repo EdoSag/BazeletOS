@@ -19,6 +19,10 @@
 //! on-screen keyboard through `text-input-v3`, marking password fields, and
 //! gives the text the keyboard types to the field (ADR 0009).
 //!
+//! The on-screen keyboard itself runs on this module too, as
+//! [`Kind::Keyboard`]: it is the input method, shown along the bottom edge
+//! only while a text field wants text, and what it types goes to that field.
+//!
 //! Limits, to be lifted as later milestones need them: one output, the
 //! keyboard cannot delete around the cursor (the toolkit does not report
 //! the text there), and every frame is drawn in full.
@@ -36,6 +40,7 @@ use iced_runtime::{UserInterface, user_interface::Cache};
 
 use crate::{
     fingers::Fingers,
+    input_method::InputMethodState,
     keys::{self, Press},
     text_input::{Request, TextInput, Wanted},
 };
@@ -89,6 +94,10 @@ use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     zwp_text_input_v3::{self, ContentHint, ContentPurpose, ZwpTextInputV3},
 };
+use wayland_protocols_misc::zwp_input_method_v2::client::{
+    zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
+    zwp_input_method_v2::{self, ZwpInputMethodV2},
+};
 
 /// The renderer every screen is drawn with.
 pub type Renderer = iced_tiny_skia::Renderer;
@@ -96,6 +105,8 @@ pub type Renderer = iced_tiny_skia::Renderer;
 pub type Theme = iced_core::Theme;
 /// A piece of user interface that produces messages of type `M`.
 pub type Element<'a, M> = iced_core::Element<'a, M, Theme, Renderer>;
+
+pub use crate::input_method::{Field, FieldKind};
 
 /// The name of the bundled font family.
 pub const FONT_FAMILY: &str = "Heebo";
@@ -112,6 +123,8 @@ const FONT_BOLD_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Heebo-Bold.
 const TEXT_SIZE: f32 = 16.0;
 /// The height of the bar along the bottom edge, in logical pixels.
 pub const BAR_HEIGHT: u32 = 56;
+/// The height of the on-screen keyboard, in logical pixels.
+pub const KEYBOARD_HEIGHT: u32 = 232;
 /// The size of an app window before the compositor says otherwise.
 const DEFAULT_WINDOW_SIZE: (u32, u32) = (400, 800);
 
@@ -345,16 +358,24 @@ pub enum Role {
     Bar,
     /// An ordinary app window.
     Window,
+    /// The on-screen keyboard along the bottom edge, above the bar.
+    Keyboard,
 }
 
 /// Something a program asks the runtime to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Give up the session lock. Lock screen only; the compositor accepts it
     /// only after `authd` granted it.
     Unlock,
     /// Stop the program.
     Exit,
+    /// Type this text into the field the keyboard is typing into. On-screen
+    /// keyboard only; does nothing while no field is active.
+    Type(String),
+    /// Take the on-screen keyboard off the screen until the next field
+    /// wants text. On-screen keyboard only.
+    HideKeyboard,
 }
 
 /// A key from a hardware keyboard. Only the keys a keypad needs, for now.
@@ -412,6 +433,11 @@ pub trait Program {
     fn readable(&mut self) -> Vec<Action> {
         Vec::new()
     }
+
+    /// On-screen keyboard only: the text field it types into changed, or
+    /// `None` if no field wants text any more. The keyboard is on screen
+    /// exactly while there is a field.
+    fn text_field(&mut self, _field: Option<Field>) {}
 }
 
 /// What kind of program to run.
@@ -425,6 +451,9 @@ pub enum Kind {
     /// The lock screen. Takes the session lock as soon as it starts, and
     /// stops if it cannot. Needs the lock screen's connection.
     Lock,
+    /// The on-screen keyboard: the input method, drawn along the bottom
+    /// edge while a text field wants text. Needs the keyboard's connection.
+    Keyboard,
 }
 
 /// How to run a program.
@@ -482,6 +511,10 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
         text_input: None,
         text_input_surface: None,
         text_input_state: TextInput::default(),
+        input_method: None,
+        input_method_state: InputMethodState::default(),
+        layers: None,
+        namespace: config.app_id.clone(),
         pending: Vec::new(),
         views: Vec::new(),
         exit: false,
@@ -538,6 +571,17 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
             bar.commit();
             runtime.views.push(View::new(Role::Bar, Keep::Layer(bar)));
         }
+        Kind::Keyboard => {
+            let manager: ZwpInputMethodManagerV2 = globals.bind(&qh, 1..=1, ())?;
+            let seat = runtime
+                .seats
+                .seats()
+                .next()
+                .ok_or("the compositor has no seat")?;
+            runtime.input_method = Some(manager.get_input_method(&seat, &qh, ()));
+            // The keyboard's surface is made when a field wants text.
+            runtime.layers = Some(LayerShell::bind(&globals, &qh)?);
+        }
     }
 
     WaylandSource::new(connection.clone(), queue).insert(event_loop.handle())?;
@@ -593,6 +637,9 @@ struct View {
     events: Vec<Input>,
     /// Whether a text field on this screen wants text, as of the last draw.
     input_method: InputMethod,
+    /// A finger or button went down on this screen since text input was
+    /// last synced.
+    pressed: bool,
     dirty: bool,
     /// A frame was shown and the compositor has not yet asked for the next.
     waiting_for_frame: bool,
@@ -609,6 +656,7 @@ impl View {
             cursor: mouse::Cursor::Unavailable,
             events: Vec::new(),
             input_method: InputMethod::Disabled,
+            pressed: false,
             dirty: false,
             waiting_for_frame: false,
         }
@@ -656,6 +704,13 @@ struct Runtime<P: Program> {
     /// For key repeat, which runs on the event loop.
     loop_handle: LoopHandle<'static, Runtime<P>>,
     clipboard: Clipboard,
+    /// The input method, for the on-screen keyboard only.
+    input_method: Option<ZwpInputMethodV2>,
+    input_method_state: InputMethodState,
+    /// Layer shell, kept by the on-screen keyboard to show itself.
+    layers: Option<LayerShell>,
+    /// The program's app ID, named on layer surfaces made later.
+    namespace: String,
     /// Asks for the on-screen keyboard. `None` if the compositor has none.
     text_input_manager: Option<ZwpTextInputManagerV3>,
     text_input: Option<ZwpTextInputV3>,
@@ -700,6 +755,55 @@ impl<P: Program + 'static> Runtime<P> {
             .push(View::new(Role::Lock, Keep::Lock(lock_surface)));
         self.lock = Some(lock);
         Ok(())
+    }
+
+    /// Puts the on-screen keyboard on screen, if it is not there yet.
+    fn show_keyboard(&mut self, qh: &QueueHandle<Self>) {
+        if self.views.iter().any(|view| view.role == Role::Keyboard) {
+            return;
+        }
+        let (Some(layers), Ok(output)) = (&self.layers, self.first_output()) else {
+            return;
+        };
+        let surface = self.compositor.create_surface(qh);
+        let layer = layers.create_layer_surface(
+            qh,
+            surface,
+            Layer::Top,
+            Some(self.namespace.clone()),
+            Some(&output),
+        );
+        layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_size(0, KEYBOARD_HEIGHT);
+        // Apps are made smaller so the keyboard does not cover them.
+        layer.set_exclusive_zone(KEYBOARD_HEIGHT as i32);
+        // Tapping the keyboard must not take the keyboard focus away from
+        // the field being typed into.
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.commit();
+        self.views
+            .push(View::new(Role::Keyboard, Keep::Layer(layer)));
+    }
+
+    /// Takes the on-screen keyboard off the screen.
+    fn hide_keyboard(&mut self) {
+        if self.views.iter().any(|view| view.role == Role::Keyboard) {
+            self.lose_fingers();
+            self.views.retain(|view| view.role != Role::Keyboard);
+        }
+    }
+
+    /// Types text into the active field, quoting the batches seen so far so
+    /// the compositor drops it if the field changed meanwhile.
+    fn type_text(&mut self, text: String) {
+        let Some(input_method) = &self.input_method else {
+            return;
+        };
+        if self.input_method_state.field().is_none() || text.is_empty() {
+            return;
+        }
+        input_method.commit_string(text);
+        input_method.commit(self.input_method_state.serial());
     }
 
     fn unlock_session(&mut self) {
@@ -747,6 +851,8 @@ impl<P: Program + 'static> Runtime<P> {
             match action {
                 Action::Unlock => self.unlock_session(),
                 Action::Exit => self.exit = true,
+                Action::Type(text) => self.type_text(text),
+                Action::HideKeyboard => self.hide_keyboard(),
             }
         }
 
@@ -766,12 +872,19 @@ impl<P: Program + 'static> Runtime<P> {
         let Some(text_input) = &self.text_input else {
             return;
         };
-        let wanted = self.text_input_surface.as_ref().and_then(|surface| {
-            self.views
-                .iter()
-                .find(|view| view.surface() == surface)
-                .and_then(|view| Wanted::from_request(&view.input_method))
-        });
+        let focused = self
+            .text_input_surface
+            .as_ref()
+            .and_then(|surface| self.views.iter().find(|view| view.surface() == surface));
+        let wanted = focused.and_then(|view| Wanted::from_request(&view.input_method));
+        // Tapping a field that has focus asks for the keyboard again, in
+        // case it was hidden.
+        if focused.is_some_and(|view| view.pressed) && wanted.is_some() {
+            self.text_input_state.ask_again();
+        }
+        for view in &mut self.views {
+            view.pressed = false;
+        }
         let requests = self.text_input_state.update(wanted);
         if requests.is_empty() {
             return;
@@ -988,6 +1101,7 @@ impl<P: Program + 'static> PointerHandler for Runtime<P> {
                         .push((Event::Mouse(mouse::Event::CursorLeft), view.cursor));
                 }
                 PointerEventKind::Press { button, .. } => {
+                    view.pressed = true;
                     view.cursor = mouse::Cursor::Available(position);
                     view.events.push((
                         Event::Mouse(mouse::Event::ButtonPressed(mouse_button(button))),
@@ -1032,6 +1146,9 @@ impl<P: Program + 'static> Runtime<P> {
         let Some(view) = self.view_mut(&surface) else {
             return;
         };
+        if matches!(event, iced_core::touch::Event::FingerPressed { .. }) {
+            view.pressed = true;
+        }
         let (input, cursor) = finger_event(event, position);
         view.events.push((input, cursor));
         view.cursor = if still_touched {
@@ -1393,6 +1510,60 @@ impl<P: Program + 'static> Dispatch<ZwpTextInputV3, ()> for Runtime<P> {
             // Deleting around the cursor needs the text around it, which
             // the toolkit does not report; the keyboard sends Backspace and
             // the like as keys instead (ADR 0009, a later step).
+            _ => {}
+        }
+    }
+}
+
+impl<P: Program + 'static> Dispatch<ZwpInputMethodManagerV2, ()> for Runtime<P> {
+    fn event(
+        _: &mut Self,
+        _: &ZwpInputMethodManagerV2,
+        _: <ZwpInputMethodManagerV2 as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // The manager has no events.
+    }
+}
+
+impl<P: Program + 'static> Dispatch<ZwpInputMethodV2, ()> for Runtime<P> {
+    fn event(
+        runtime: &mut Self,
+        _: &ZwpInputMethodV2,
+        event: zwp_input_method_v2::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        let state = &mut runtime.input_method_state;
+        match event {
+            zwp_input_method_v2::Event::Activate => state.activate(),
+            zwp_input_method_v2::Event::Deactivate => state.deactivate(),
+            zwp_input_method_v2::Event::ContentType { hint, purpose } => {
+                if let (Ok(hint), Ok(purpose)) = (hint.into_result(), purpose.into_result()) {
+                    state.content_type(hint, purpose);
+                }
+            }
+            zwp_input_method_v2::Event::Done => {
+                if let Some(field) = state.done() {
+                    runtime.program.text_field(field);
+                    if field.is_some() {
+                        runtime.show_keyboard(qh);
+                    } else {
+                        runtime.hide_keyboard();
+                    }
+                    runtime.mark_all_dirty();
+                }
+            }
+            zwp_input_method_v2::Event::Unavailable => {
+                // Another input method is running. There must be one only.
+                eprintln!("the compositor already has an input method");
+                runtime.exit = true;
+            }
+            // The text around the cursor is never asked for or kept
+            // (ADR 0009), and the reason it changed does not matter.
             _ => {}
         }
     }

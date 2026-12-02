@@ -8,7 +8,8 @@
 //! Messages are short lines of ASCII text. The lock screen sends a
 //! [`Request`], the compositor passes it to `authd`, and `authd`'s [`Reply`]
 //! comes back the same way. The shell can only send [`ShellRequest`]s, and
-//! the compositor tells it about open apps with [`ShellNotice`]s.
+//! the compositor tells it about open apps with [`ShellNotice`]s. The
+//! on-screen keyboard can only send [`KeyboardRequest`]s.
 
 use std::{
     io::{self, Read, Write},
@@ -251,6 +252,84 @@ impl ShellRequest {
             Some(("close", n)) => id(n).map(Self::Close),
             Some(_) => None,
         }
+    }
+}
+
+/// A key the on-screen keyboard cannot type as text: the compositor
+/// presses it on the app's behalf, never while the session is locked
+/// (ADR 0009).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditKey {
+    /// Delete the character before the cursor.
+    Backspace,
+    /// Confirm, or start a new line.
+    Enter,
+    /// Move the cursor one character left.
+    Left,
+    /// Move the cursor one character right.
+    Right,
+    /// Move the cursor one line up.
+    Up,
+    /// Move the cursor one line down.
+    Down,
+}
+
+impl EditKey {
+    const NAMES: [(Self, &'static str); 6] = [
+        (Self::Backspace, "backspace"),
+        (Self::Enter, "enter"),
+        (Self::Left, "left"),
+        (Self::Right, "right"),
+        (Self::Up, "up"),
+        (Self::Down, "down"),
+    ];
+
+    fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(key, _)| *key == self)
+            .map_or("", |(_, name)| name)
+    }
+
+    /// The key's Linux input event code, the same on every keyboard layout.
+    #[must_use]
+    pub const fn evdev_code(self) -> u32 {
+        // Values from linux/input-event-codes.h.
+        match self {
+            Self::Backspace => 14,
+            Self::Enter => 28,
+            Self::Up => 103,
+            Self::Left => 105,
+            Self::Right => 106,
+            Self::Down => 108,
+        }
+    }
+}
+
+/// What the on-screen keyboard may ask the compositor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyboardRequest {
+    /// Press and release this key in the app that has the keyboard.
+    Press(EditKey),
+}
+
+impl KeyboardRequest {
+    /// The request as one line, newline included.
+    #[must_use]
+    pub fn encode(self) -> String {
+        match self {
+            Self::Press(key) => format!("press {}\n", key.name()),
+        }
+    }
+
+    /// Reads a line without its newline. `None` if it is not a request.
+    #[must_use]
+    pub fn decode(line: &str) -> Option<Self> {
+        let name = line.strip_prefix("press ")?;
+        EditKey::NAMES
+            .iter()
+            .find(|(_, known)| *known == name)
+            .map(|(key, _)| Self::Press(*key))
     }
 }
 
@@ -642,5 +721,28 @@ mod tests {
         );
         drop(a);
         assert!(!lines.read_from(&b).expect("read after close"));
+    }
+
+    #[test]
+    fn keyboard_requests_round_trip_and_nothing_else_is_one() {
+        for (key, _) in EditKey::NAMES {
+            let request = KeyboardRequest::Press(key);
+            let line = request.encode();
+            assert!(line.len() <= MAX_LINE);
+            assert_eq!(
+                KeyboardRequest::decode(line.trim_end_matches('\n')),
+                Some(request)
+            );
+        }
+        for bad in [
+            "press",
+            "press ",
+            "press a",
+            "press Enter",
+            "lock",
+            "press enter x",
+        ] {
+            assert_eq!(KeyboardRequest::decode(bad), None, "{bad:?}");
+        }
     }
 }

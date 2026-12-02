@@ -30,6 +30,8 @@ pub enum Component {
     Auth,
     /// The app that says what this system is.
     About,
+    /// The on-screen keyboard.
+    Keyboard,
 }
 
 impl Component {
@@ -41,6 +43,7 @@ impl Component {
             Self::LockScreen => "LockScreen",
             Self::Auth => "Auth",
             Self::About => "About",
+            Self::Keyboard => "Keyboard",
         }
     }
 
@@ -83,6 +86,7 @@ mod tests {
             Component::LockScreen,
             Component::Auth,
             Component::About,
+            Component::Keyboard,
         ] {
             let id = component.app_id();
             assert!(is_valid_bus_name(&id), "{id} is not a valid bus name");

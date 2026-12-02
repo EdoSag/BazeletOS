@@ -62,8 +62,8 @@ fn cargo(args: &[&str]) -> bool {
 }
 
 fn run(touch: bool) -> bool {
-    // The compositor starts authd, the lock screen and the shell, and the
-    // shell starts apps, from the directory the compositor itself is in. So
+    // The compositor starts authd, the lock screen, the shell and the
+    // keyboard, and the shell starts apps, from the directory the compositor itself is in. So
     // all of them are built first.
     cargo(&[
         "build",
@@ -75,6 +75,8 @@ fn run(touch: bool) -> bool {
         "lockscreen",
         "--package",
         "shell",
+        "--package",
+        "keyboard",
         "--package",
         "about",
     ]) && {

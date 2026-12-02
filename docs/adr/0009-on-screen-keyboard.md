@@ -51,6 +51,15 @@ its C++ engine comes later.
 - Layouts: English (QWERTY) and Hebrew (SI 1452, as in the Zero-Trust
   Keyboard's `hebrew.json`), numbers and symbols, and a digits page laid
   out 1 2 3 left to right in both languages.
+- Keys that are not text (Backspace, Enter and the arrows) are not sent
+  through `input-method-v2`, which can only delete text around the cursor
+  that our toolkit does not report, and not through `virtual-keyboard-v1`,
+  which Smithay delivers to whatever has focus with no way for us to say
+  no. The keyboard asks the compositor over its control socket
+  (`press backspace` and so on), and the compositor presses the key in the
+  app only while the session is unlocked, an app has the keyboard focus and
+  a text field in it is active. Added 2026-12-01, while building the
+  keyboard program.
 
 ## Consequences
 
@@ -58,6 +67,12 @@ its C++ engine comes later.
   keeps text input off the lock screen. Then the toolkit speaks
   `text-input-v3`, then the keyboard program arrives, then apps make room
   for it.
+- The layout files are copied unchanged into `crates/keyboard/layouts`,
+  with their origin and licence in the README there. Only each key's main
+  label is read for now: long-press keys (Hebrew vowel points, accented
+  letters) come later.
+- Keys pressed through the compositor do not repeat when held, and a held
+  modifier on a hardware keyboard applies to them.
 - Before any keyboard we did not write may run, the compositor must enforce
   the two rules Smithay grants without asking: a hook proposed to Smithay,
   or our own handling of the two protocols.

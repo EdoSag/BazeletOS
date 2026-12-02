@@ -1,8 +1,8 @@
 //! The Wayland compositor.
 //!
 //! For now it runs nested, as a window on a desktop. It starts locked,
-//! starts `authd`, the lock screen and the shell, and shows only the lock
-//! screen until `authd` grants an unlock.
+//! starts `authd`, the lock screen, the shell and the on-screen keyboard,
+//! and shows only the lock screen until `authd` grants an unlock.
 //!
 //! Arguments: `--shell <path>` runs a different shell program, and
 //! `--touch` makes the mouse act as a finger on a touch screen.
@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use control::{AppEntry, Reply, Request, ShellNotice, ShellRequest};
+use control::{AppEntry, KeyboardRequest, Reply, Request, ShellNotice, ShellRequest};
 use smithay::{
     reexports::{
         calloop::{
@@ -48,6 +48,7 @@ pub struct Loop {
     auth: Supervised,
     lock_screen: Supervised,
     shell: Supervised,
+    keyboard: Supervised,
     /// The app list last sent to the shell, and to which run of it.
     apps_sent: Option<(u64, Vec<AppEntry>)>,
 }
@@ -56,8 +57,8 @@ pub struct Loop {
 const CHILD_CHECK: Duration = Duration::from_secs(1);
 
 impl Loop {
-    /// Starts whatever should be running and is not: `authd` and the shell
-    /// always, the lock screen while the session is locked.
+    /// Starts whatever should be running and is not: `authd`, the shell and
+    /// the keyboard always, the lock screen while the session is locked.
     fn ensure_children(&mut self) {
         let display = &mut self.state.display_handle;
         let socket = &self.state.socket_name;
@@ -73,6 +74,7 @@ impl Loop {
                 .ensure_running(display, socket, &self.handle);
         }
         self.shell.ensure_running(display, socket, &self.handle);
+        self.keyboard.ensure_running(display, socket, &self.handle);
     }
 
     /// Tells the shell about the open apps if they changed since it was
@@ -104,6 +106,7 @@ impl Loop {
             Role::Auth => &mut self.auth,
             Role::LockScreen => &mut self.lock_screen,
             Role::Shell => &mut self.shell,
+            Role::Keyboard => &mut self.keyboard,
         }
     }
 
@@ -167,6 +170,13 @@ impl Loop {
                 Some(ShellRequest::Show(id)) => self.state.show_app(id),
                 Some(ShellRequest::Close(id)) => self.state.close_app(id),
                 None => tracing::warn!("the shell sent something that is not a request"),
+            },
+            // The state refuses this while the session is locked.
+            Role::Keyboard => match KeyboardRequest::decode(line) {
+                Some(KeyboardRequest::Press(key)) => {
+                    self.state.press_for_keyboard(key);
+                }
+                None => tracing::warn!("the keyboard sent something that is not a request"),
             },
         }
     }
@@ -232,6 +242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         auth: Supervised::new(Role::Auth, beside_us("authd")?),
         lock_screen: Supervised::new(Role::LockScreen, beside_us("lockscreen")?),
         shell: Supervised::new(Role::Shell, shell_program),
+        keyboard: Supervised::new(Role::Keyboard, beside_us("keyboard")?),
         apps_sent: None,
     };
     event_loop.run(None, &mut data, |data| {
@@ -239,6 +250,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = data.display.flush_clients();
     })?;
 
+    data.keyboard.stop();
     data.shell.stop();
     data.lock_screen.stop();
     data.auth.stop();

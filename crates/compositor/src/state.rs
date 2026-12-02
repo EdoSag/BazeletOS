@@ -113,13 +113,6 @@ pub enum ClientRole {
     LockScreen,
     /// The on-screen keyboard, started by the compositor: may act as an
     /// input method, and draws on a layer surface.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the keyboard program is started in a later step of #7"
-        )
-    )]
     Keyboard,
 }
 

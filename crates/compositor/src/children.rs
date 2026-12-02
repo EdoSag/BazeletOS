@@ -1,15 +1,16 @@
 //! Starting the system programs and keeping them running.
 //!
-//! The compositor starts three programs itself (ADRs 0005 and 0006):
+//! The compositor starts four programs itself (ADRs 0005, 0006 and 0009):
 //!
 //! - `authd`, which checks the lock screen PIN;
 //! - the lock screen, while the session is locked;
-//! - the shell, which draws the home screen.
+//! - the shell, which draws the home screen;
+//! - the on-screen keyboard.
 //!
-//! Each gets one end of a control socket as its standard input. The lock
-//! screen and the shell also get an already connected Wayland socket, and
-//! that connection is the only one allowed to use the session lock or layer
-//! shell protocol. Apps connect to the public socket and get neither.
+//! Each gets one end of a control socket as its standard input. The others
+//! also get an already connected Wayland socket, and only those connections
+//! may use the session lock, layer shell or input method protocols, each
+//! only the ones it needs. Apps connect to the public socket and get none.
 
 use std::{
     ffi::OsString,
@@ -44,6 +45,8 @@ pub enum Role {
     LockScreen,
     /// Draws the home screen.
     Shell,
+    /// The on-screen keyboard.
+    Keyboard,
 }
 
 impl Role {
@@ -52,6 +55,7 @@ impl Role {
             Self::Auth => "authd",
             Self::LockScreen => "the lock screen",
             Self::Shell => "the shell",
+            Self::Keyboard => "the keyboard",
         }
     }
 
@@ -61,6 +65,7 @@ impl Role {
             Self::Auth => None,
             Self::LockScreen => Some(ClientRole::LockScreen),
             Self::Shell => Some(ClientRole::Shell),
+            Self::Keyboard => Some(ClientRole::Keyboard),
         }
     }
 }

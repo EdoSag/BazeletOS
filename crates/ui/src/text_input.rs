@@ -75,20 +75,18 @@ impl TextInput {
         }
         let requests = match (&self.sent, &wanted) {
             (_, None) => vec![Request::Disable],
-            (None, Some(new)) => vec![
-                Request::Enable,
-                Request::ContentType(new.purpose),
-                cursor(new),
-            ],
+            // A field of another kind is another field. The protocol lets
+            // a compositor ignore a new content type without a new enable,
+            // and a password field must never keep the hints of the field
+            // before it, so the field is enabled again.
+            (None, Some(new)) => enable(new),
+            (Some(old), Some(new)) if old.purpose != new.purpose => enable(new),
             (Some(old), Some(new)) => {
-                let mut requests = Vec::new();
-                if old.purpose != new.purpose {
-                    requests.push(Request::ContentType(new.purpose));
-                }
                 if old.cursor != new.cursor {
-                    requests.push(cursor(new));
+                    vec![cursor(new)]
+                } else {
+                    Vec::new()
                 }
-                requests
             }
         };
         self.sent = wanted;
@@ -101,6 +99,12 @@ impl TextInput {
         self.sent = None;
         self.preedit = None;
         self.commit = None;
+    }
+
+    /// The next update enables text input again even if nothing changed,
+    /// so a hidden keyboard comes back.
+    pub(crate) fn ask_again(&mut self) {
+        self.sent = None;
     }
 
     /// The keyboard is composing text that is not typed yet.
@@ -129,6 +133,14 @@ impl TextInput {
         }
         events
     }
+}
+
+fn enable(wanted: &Wanted) -> Vec<Request> {
+    vec![
+        Request::Enable,
+        Request::ContentType(wanted.purpose),
+        cursor(wanted),
+    ]
 }
 
 fn cursor(wanted: &Wanted) -> Request {
@@ -176,12 +188,16 @@ mod tests {
     }
 
     #[test]
-    fn moving_to_a_password_field_says_so() {
+    fn moving_to_a_password_field_enables_it_afresh() {
         let mut text_input = TextInput::default();
         text_input.update(field(Purpose::Normal, 5.0));
         assert_eq!(
             text_input.update(field(Purpose::Secure, 5.0)),
-            vec![Request::ContentType(Purpose::Secure)]
+            vec![
+                Request::Enable,
+                Request::ContentType(Purpose::Secure),
+                Request::CursorRectangle(5, 10, 1, 20)
+            ]
         );
     }
 
@@ -193,6 +209,17 @@ mod tests {
         assert!(text_input.update(None).is_empty());
         text_input.update(field(Purpose::Normal, 5.0));
         text_input.left();
+        assert_eq!(
+            text_input.update(field(Purpose::Normal, 5.0)).first(),
+            Some(&Request::Enable)
+        );
+    }
+
+    #[test]
+    fn asking_again_enables_the_same_field_again() {
+        let mut text_input = TextInput::default();
+        text_input.update(field(Purpose::Normal, 5.0));
+        text_input.ask_again();
         assert_eq!(
             text_input.update(field(Purpose::Normal, 5.0)).first(),
             Some(&Request::Enable)
