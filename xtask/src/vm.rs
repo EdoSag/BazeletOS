@@ -30,25 +30,26 @@ const IMAGE_SIZE: &str = "4G";
 type Step = Vec<String>;
 
 /// The `pmbootstrap` calls that build the packages and the image and boot
-/// it, in order.
-fn steps(repository: &Path, device: &str, qemu: &[String]) -> Vec<Step> {
+/// it, in order. Every call names `tree`, the package tree our packages
+/// were copied into, so that it is the one `pmbootstrap` reads even when
+/// it is not the one it is set up with.
+fn steps(tree: &Path, repository: &Path, device: &str, qemu: &[String]) -> Vec<Step> {
     let step = |words: &[&str]| {
-        words
-            .iter()
-            .map(|word| (*word).to_owned())
-            .collect::<Step>()
+        let mut step = vec![format!("--aports={}", tree.display())];
+        step.extend(words.iter().map(|word| (*word).to_owned()));
+        step
     };
     let mut boot = step(&["qemu", "--image-size", IMAGE_SIZE]);
     boot.extend(qemu.iter().cloned());
     vec![
         step(&["config", "device", device]),
         step(&["config", "ui", UI]),
-        vec![
-            "build".to_owned(),
-            "--force".to_owned(),
-            format!("--src={}", repository.display()),
-            PACKAGES[0].to_owned(),
-        ],
+        step(&[
+            "build",
+            "--force",
+            &format!("--src={}", repository.display()),
+            PACKAGES[0],
+        ]),
         step(&["build", "--force", PACKAGES[1]]),
         step(&["install"]),
         boot,
@@ -148,7 +149,7 @@ pub fn run(qemu: &[String]) -> bool {
     }
 
     let device = env::var("BAZELETOS_DEVICE").unwrap_or_else(|_| DEVICE.to_owned());
-    steps(repository, &device, qemu)
+    steps(&tree, repository, &device, qemu)
         .iter()
         .all(|step| pmbootstrap(step))
 }
@@ -160,6 +161,7 @@ mod tests {
     #[test]
     fn the_steps_build_our_packages_then_the_image_then_boot() {
         let steps = steps(
+            Path::new("/pmaports"),
             Path::new("/src/bazeletos"),
             "qemu-amd64",
             &["--no-kvm".to_owned()],
@@ -168,12 +170,12 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "config device qemu-amd64",
-                "config ui bazeletos",
-                "build --force --src=/src/bazeletos bazeletos",
-                "build --force postmarketos-ui-bazeletos",
-                "install",
-                "qemu --image-size 4G --no-kvm",
+                "--aports=/pmaports config device qemu-amd64",
+                "--aports=/pmaports config ui bazeletos",
+                "--aports=/pmaports build --force --src=/src/bazeletos bazeletos",
+                "--aports=/pmaports build --force postmarketos-ui-bazeletos",
+                "--aports=/pmaports install",
+                "--aports=/pmaports qemu --image-size 4G --no-kvm",
             ]
         );
     }
