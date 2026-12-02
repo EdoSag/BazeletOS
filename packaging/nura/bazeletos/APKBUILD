@@ -1,0 +1,56 @@
+# Maintainer: Edo Sagron <95069657+EdoSag@users.noreply.github.com>
+#
+# Built from a checkout of the repository, not from a release archive:
+#   pmbootstrap build --src=<path to this repository> bazeletos
+# `cargo xtask vm` does that. Untested, see ../README.md.
+pkgname=bazeletos
+pkgver=0.0.0
+pkgrel=0
+pkgdesc="BazeletOS compositor, lock screen, shell and on-screen keyboard"
+url="https://github.com/EdoSag/BazeletOS"
+arch="x86_64 aarch64"
+license="GPL-3.0-or-later"
+depends="
+	mesa-dri-gallium
+	mesa-egl
+	mesa-gbm
+	mesa-gles
+	xkeyboard-config
+	"
+makedepends="
+	cargo
+	eudev-dev
+	libinput-dev
+	libseat-dev
+	libxkbcommon-dev
+	mesa-dev
+	"
+# The tests run in CI. Cargo downloads the crates while building.
+options="!check net"
+builddir="$srcdir/$pkgname"
+
+build() {
+	cargo build --release --locked \
+		--package compositor \
+		--package authd \
+		--package lockscreen \
+		--package shell \
+		--package keyboard \
+		--package about
+}
+
+package() {
+	# The compositor starts the other programs from its own directory.
+	install -Dm755 -t "$pkgdir"/usr/libexec/bazeletos \
+		target/release/compositor \
+		target/release/authd \
+		target/release/lockscreen \
+		target/release/shell \
+		target/release/keyboard \
+		target/release/about
+
+	install -Dm755 packaging/nura/bazeletos/bazeletos-session \
+		"$pkgdir"/usr/bin/bazeletos-session
+	install -Dm644 packaging/nura/bazeletos/bazeletos.desktop \
+		"$pkgdir"/usr/share/wayland-sessions/bazeletos.desktop
+}

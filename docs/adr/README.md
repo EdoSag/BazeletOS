@@ -20,3 +20,4 @@ Copy [`template.md`](template.md) to start a new record.
 | [0009](0009-on-screen-keyboard.md) | An on-screen keyboard of our own, the only input method | Accepted |
 | [0010](0010-own-text-field.md) | A text field of our own, for right-to-left text | Accepted |
 | [0011](0011-status-services-on-d-bus.md) | Power and network status as our first D-Bus services | Accepted |
+| [0012](0012-real-screen-and-nura-packages.md) | Run on a real screen, packaged as a layer on Nura | Proposed |

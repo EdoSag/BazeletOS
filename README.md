@@ -31,6 +31,7 @@ as your own user, so it protects nothing there.
 | `crates/ui` | The toolkit layer: direction-aware layout, so every screen mirrors for right-to-left languages, and the code that shows screens on Wayland surfaces. |
 | `crates/i18n` | Locales, interface strings and helpers for mixed Hebrew and English text. |
 | `assets` | The bundled font. |
+| `packaging/nura` | The two packages that put the system on Nura. |
 | `xtask` | Developer commands, run as `cargo xtask <command>`. |
 | `docs/PLAN.md` | The project plan: goals, security model, roadmap. |
 | `docs/adr` | Architecture decision records: what was decided, and why. |
@@ -41,15 +42,17 @@ own crates when their milestone starts.
 ## Building and running
 
 You need Linux with a graphical session (Wayland or X11), a C compiler and
-linker, and the development files for libxkbcommon. `rust-toolchain.toml`
+linker, and the development files for libxkbcommon, libudev, libinput,
+libseat, libgbm and libdrm. `rust-toolchain.toml`
 pins the Rust version and `rustup` installs it for you.
 
 ```sh
 # Arch, EndeavourOS
-sudo pacman -S --needed base-devel libxkbcommon wayland mesa
+sudo pacman -S --needed base-devel libxkbcommon wayland mesa libinput seatd libdrm
 
 # Debian, Ubuntu, Pop!_OS
-sudo apt install build-essential libxkbcommon-dev libwayland-dev libegl1
+sudo apt install build-essential libxkbcommon-dev libwayland-dev libegl1 \
+  libudev-dev libinput-dev libseat-dev libgbm-dev libdrm-dev
 ```
 
 Then:
@@ -91,6 +94,32 @@ either mode.
 
 The home screen lists the About app and, if they are installed, a terminal
 (for example `foot`), a file manager and a calculator.
+
+## Run it as an operating system
+
+Started with no desktop running, the compositor takes the real screen
+instead of opening a window. `cargo xtask vm` uses that to boot BazeletOS
+on Nura (formerly postmarketOS) in a virtual machine:
+
+```sh
+# Once: install Nura's image tool and set it up. Choose the edge channel;
+# the device and user interface you pick do not matter, the command
+# below sets them.
+sudo pacman -S pmbootstrap qemu-desktop   # or: sudo apt install pmbootstrap qemu-system-x86
+pmbootstrap init
+
+# Every time: build our packages and an image, and boot it.
+cargo xtask vm
+cargo xtask vm -- --no-kvm    # arguments after -- go to `pmbootstrap qemu`
+```
+
+**This command has not been run on Nura yet.** It and the packages in
+[`packaging/nura`](packaging/nura/README.md) were written from the Nura
+documentation, without access to its servers, so expect the first run to
+need fixes. What has been tested is the compositor on a real (virtual)
+screen: in QEMU on an Ubuntu guest, the lock screen, the home screen in
+both languages, apps and the on-screen keyboard work by touch. Details are
+in [ADR 0012](docs/adr/0012-real-screen-and-nura-packages.md).
 
 ## Contributing
 

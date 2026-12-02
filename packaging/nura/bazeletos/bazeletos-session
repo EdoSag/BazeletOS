@@ -1,0 +1,8 @@
+#!/bin/sh
+# Starts the BazeletOS session on the screen.
+#
+# With no desktop running (WAYLAND_DISPLAY and DISPLAY unset) the
+# compositor takes the screen itself. --touch: a mouse acts as a finger,
+# so the session can be tried in a virtual machine.
+unset WAYLAND_DISPLAY DISPLAY
+exec /usr/libexec/bazeletos/compositor --touch
