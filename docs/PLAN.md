@@ -205,6 +205,7 @@ The OS must keep a user's data private from apps, networks, thieves and from us,
 - Each service has its own user, the minimum capabilities, and a mandatory access control profile.
 - No service other than the smallest possible init runs as root.
 - Message-bus policy lists exactly which service may call which.
+- The first two services, power and network, tell the status bar the battery and network state and nothing more: no network names ([ADR 0011](adr/0011-status-services-on-d-bus.md)). Their bus policy files come with the phone image.
 
 **Kernel**
 

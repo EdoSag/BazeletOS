@@ -19,10 +19,13 @@ as your own user, so it protects nothing there.
 | --- | --- |
 | `crates/branding` | The product name and application IDs. Nothing else hard-codes them. |
 | `crates/compositor` | The Wayland compositor, built on Smithay. Runs in a window for now. |
-| `crates/shell` | The home screen. |
+| `crates/shell` | The home screen, the status bar and the bar with Home and Open apps. |
 | `crates/lockscreen` | The lock screen: a keypad for the PIN. |
 | `crates/keyboard` | The on-screen keyboard: English and Hebrew, with the Zero-Trust Keyboard's layouts. |
 | `crates/authd` | Checks the PIN (Argon2id) and counts wrong guesses. |
+| `crates/powerd` | The power service: tells the battery's state over D-Bus, read from UPower. |
+| `crates/netd` | The network service: tells the network's state over D-Bus, read from NetworkManager. |
+| `crates/services` | The D-Bus contract between the system services and the programs that ask them. |
 | `crates/control` | The messages between the compositor and the programs it starts. |
 | `crates/about` | A small About app, the first app built on the system toolkit. |
 | `crates/ui` | The toolkit layer: direction-aware layout, so every screen mirrors for right-to-left languages, and the code that shows screens on Wayland surfaces. |
@@ -32,8 +35,8 @@ as your own user, so it protects nothing there.
 | `docs/PLAN.md` | The project plan: goals, security model, roadmap. |
 | `docs/adr` | Architecture decision records: what was decided, and why. |
 
-System services, the permission broker and the store get their own crates
-when their milestone starts.
+The other system services, the permission broker and the store get their
+own crates when their milestone starts.
 
 ## Building and running
 
@@ -72,6 +75,14 @@ home screen. **Lock** returns to the lock screen. The bar at the bottom has
 **Home**, which goes back to the home screen and keeps the app running, and
 **Open apps**, which lists the running apps to switch to or close.
 Ctrl+Alt+Backspace closes the app in front. Closing the window ends the session.
+
+The status bar along the top shows the clock, the network and the battery.
+The last two come from the power and network services, which
+`cargo xtask run` starts on your session bus; they read UPower and
+NetworkManager, so a computer with no battery shows none, and without a
+session bus the status bar shows the clock alone. How they work is in
+[ADR 0011](docs/adr/0011-status-services-on-d-bus.md). The tests also need
+the `dbus-daemon` program, which a desktop already has.
 
 With `--touch`, apps see a touch screen and no mouse: hold the left button
 to put a finger down, move to drag, release to lift it. Use it to check that
