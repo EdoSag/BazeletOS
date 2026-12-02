@@ -9,9 +9,19 @@
 //! hides right-to-left text, as found in the first rendering test.
 
 use iced_core::{Alignment, Length, Padding, alignment::Horizontal, widget::text::Wrapping};
-use iced_widget::{Button, Container, Row, Space, Text, button, column, container, text};
+use iced_widget::{
+    Button, Container, Row, Space, Text, button, column, container,
+    scrollable::{self, Scrollbar},
+    text,
+};
 
-use crate::{Direction, Edge, Insets, MIN_TOUCH_TARGET, Side, row_order, runtime::Element};
+pub use crate::drag_scroll::TOUCH_SLOP;
+use crate::{
+    Direction, Edge, Insets, MIN_TOUCH_TARGET, Side,
+    drag_scroll::{DragScroll, SCROLLBAR_WIDTH},
+    row_order,
+    runtime::Element,
+};
 
 /// A row whose children are given in reading order.
 pub fn row<'a, M: 'a>(
@@ -81,4 +91,19 @@ pub fn small_button<'a, M: Clone + 'a>(
         .height(MIN_TOUCH_TARGET)
         .padding([0.0, SMALL_BUTTON_PADDING])
         .on_press(message)
+}
+
+/// A list that scrolls up and down and fills the height it is given. A
+/// finger scrolls it by dragging anywhere, on its items too, while a tap
+/// on an item still activates it. Use this for any list that can grow
+/// longer than the screen.
+pub fn scroll_list<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    let list = iced_widget::scrollable(content)
+        .direction(scrollable::Direction::Vertical(
+            Scrollbar::new()
+                .width(SCROLLBAR_WIDTH)
+                .scroller_width(SCROLLBAR_WIDTH),
+        ))
+        .height(Length::Fill);
+    DragScroll::new(list).into()
 }

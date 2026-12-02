@@ -6,11 +6,11 @@
 use control::AppEntry;
 use i18n::{Text, isolate_unknown, messages, tr};
 use iced_core::{Alignment, Background, Border, Color, Length, Padding, Theme};
-use iced_widget::{Column, Space, button, column, container, scrollable};
+use iced_widget::{Column, Space, button, column, container};
 use ui::{
     Edge, Element, Insets,
     runtime::FONT_BOLD,
-    widget::{align, label, padding, row, small_button},
+    widget::{align, label, padding, row, scroll_list, small_button},
 };
 
 use crate::model::{Message, Model, Screen};
@@ -132,7 +132,7 @@ fn open_apps(model: &Model) -> Element<'_, Message> {
     } else {
         let list = Column::with_children(model.open.iter().map(|entry| open_app(model, entry)))
             .spacing(10);
-        scrollable(list).height(Length::Fill).into()
+        scroll_list(list)
     };
     column![heading, Space::new().height(14), body].into()
 }
@@ -465,6 +465,65 @@ mod tests {
         let mut renderer = ui::runtime::renderer();
         let messages = ui::runtime::feed(&mut renderer, home(&model), SIZE, &input);
         assert_eq!(messages.last(), Some(&Message::Switch(20)), "{messages:?}");
+    }
+
+    /// Twenty open apps, "App 1" at the top: more than fit on the screen.
+    fn with_many_open_apps(locale: Locale) -> Model {
+        let mut model = model(locale);
+        model.screen = Screen::OpenApps;
+        model.set_open(
+            (1..=20)
+                .map(|id| AppEntry {
+                    id,
+                    shown: false,
+                    title: format!("App {id}"),
+                })
+                .collect(),
+        );
+        model
+    }
+
+    #[test]
+    fn dragging_on_the_open_apps_scrolls_them_in_both_languages() {
+        // Same rows as in the switch and close test: each row and the
+        // space after it are 62 pixels.
+        let first_row = MARGIN + ui::MIN_TOUCH_TARGET + 28.0 + 27.0 + 14.0 + 26.0;
+        let row = 52.0 + 10.0;
+        for locale in Locale::ALL {
+            let model = with_many_open_apps(locale);
+            // Start on an app's title, which is a button, and on its
+            // Close button: both must scroll the list, and neither fires.
+            for start in [MARGIN + 40.0, SIZE.0 as f32 - MARGIN - 20.0] {
+                let x = from_start(locale, start);
+                let from = iced_core::Point::new(x, first_row + 3.0 * row);
+                let to = iced_core::Point::new(x, first_row + row);
+                let mut input = ui::runtime::drag(from, to, 6);
+                input.extend(ui::runtime::tap(iced_core::Point::new(
+                    from_start(locale, MARGIN + 40.0),
+                    first_row,
+                )));
+                let mut renderer = ui::runtime::renderer();
+                let messages = ui::runtime::feed(&mut renderer, home(&model), SIZE, &input);
+                assert_eq!(
+                    messages,
+                    vec![Message::Switch(3)],
+                    "{locale:?} from {start}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tap_on_a_long_open_apps_list_still_switches() {
+        let first_row = MARGIN + ui::MIN_TOUCH_TARGET + 28.0 + 27.0 + 14.0 + 26.0;
+        for locale in Locale::ALL {
+            let model = with_many_open_apps(locale);
+            let point = iced_core::Point::new(from_start(locale, MARGIN + 40.0), first_row);
+            let mut renderer = ui::runtime::renderer();
+            let messages =
+                ui::runtime::feed(&mut renderer, home(&model), SIZE, &ui::runtime::tap(point));
+            assert_eq!(messages, vec![Message::Switch(1)], "{locale:?}");
+        }
     }
 
     #[test]
