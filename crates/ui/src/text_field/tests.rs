@@ -217,3 +217,24 @@ fn a_long_hebrew_line_keeps_its_cursor_inside_the_field() {
         "cursor at {cursor}"
     );
 }
+
+#[test]
+fn a_tap_lands_on_a_long_line_as_it_is_shown_before_it_takes_focus() {
+    // A Hebrew line much longer than the field, with its cursor left at
+    // the end. Out of focus the field shows the start of the line, at the
+    // right, so a tap at the right edge is a tap on the start.
+    let value = "ש".repeat(60);
+    let mut input = tap(Point::new(100.0, 15.0));
+    input.push(key(keys::key_event(
+        Press::Down,
+        107,
+        Keysym::End,
+        None,
+        Modifiers::empty(),
+    )));
+    // A tap under the field takes focus away.
+    input.extend(tap(Point::new(20.0, 38.0)));
+    input.extend(tap(Point::new(194.0, 15.0)));
+    input.push(letter("ד"));
+    assert_eq!(after(Direction::Rtl, &value, &input), format!("ד{value}"));
+}

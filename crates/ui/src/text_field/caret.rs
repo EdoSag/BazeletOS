@@ -84,10 +84,12 @@ impl Line {
         let mut pieces: Vec<Piece> = Vec::new();
         for glyph in run.glyphs {
             // A letter with marks on it (Hebrew vowel points) is several
-            // glyphs drawing the same bytes: they count as one piece.
+            // glyphs drawing the same bytes: they count as one piece. They
+            // come one after the other, so only the last piece is looked
+            // at, which keeps a long line quick to read.
             if let Some(piece) = pieces
-                .iter_mut()
-                .find(|piece| piece.start == glyph.start && piece.end == glyph.end)
+                .last_mut()
+                .filter(|piece| piece.start == glyph.start && piece.end == glyph.end)
             {
                 let right = (piece.x + piece.width).max(glyph.x + glyph.w);
                 piece.x = piece.x.min(glyph.x);

@@ -557,6 +557,20 @@ where
 
                 let click_position = cursor.position_over(layout.bounds());
 
+                // A press lands on the line as it is on screen now. Taking
+                // focus moves a long line to its cursor, so how far the
+                // line is moved is read before focus changes.
+                let shown_offset = {
+                    let value = if self.is_secure {
+                        self.value.secure()
+                    } else {
+                        self.value.clone()
+                    };
+                    let text_bounds = layout.children().next().unwrap().bounds();
+
+                    offset(text_bounds, &value, state)
+                };
+
                 state.is_focused = if click_position.is_some() {
                     let now = Instant::now();
 
@@ -600,7 +614,7 @@ where
                                     self.value.clone()
                                 };
 
-                                find_cursor_position(text_layout.bounds(), &value, state, target)
+                                find_cursor_position(&value, state, target, shown_offset)
                             }
                             .unwrap_or(0);
 
@@ -620,13 +634,9 @@ where
 
                                 state.is_dragging = None;
                             } else {
-                                let position = find_cursor_position(
-                                    text_layout.bounds(),
-                                    &self.value,
-                                    state,
-                                    target,
-                                )
-                                .unwrap_or(0);
+                                let position =
+                                    find_cursor_position(&self.value, state, target, shown_offset)
+                                        .unwrap_or(0);
 
                                 state.cursor.select_range(
                                     self.value.previous_start_of_word(position),
@@ -681,9 +691,9 @@ where
                         self.value.clone()
                     };
 
+                    let shown_offset = offset(text_layout.bounds(), &value, state);
                     let position =
-                        find_cursor_position(text_layout.bounds(), &value, state, target)
-                            .unwrap_or(0);
+                        find_cursor_position(&value, state, target, shown_offset).unwrap_or(0);
 
                     let selection_before = state.cursor.selection(&value);
 
@@ -1357,7 +1367,14 @@ fn offset(text_bounds: Rectangle, value: &Value, state: &State<Shaped>) -> f32 {
     let line = Line::of(state.value.raw().buffer());
     let text = value.to_string();
 
-    let position = if state.is_focused() {
+    // The same rule as drawing: the line follows the cursor only while
+    // the cursor is shown.
+    let shows_cursor = state
+        .is_focused
+        .as_ref()
+        .is_some_and(|focus| focus.is_window_focused);
+
+    let position = if shows_cursor {
         match state.cursor().state(value) {
             cursor::State::Index(i) => i,
             cursor::State::Selection { end, .. } => end,
@@ -1373,14 +1390,13 @@ fn offset(text_bounds: Rectangle, value: &Value, state: &State<Shaped>) -> f32 {
 }
 
 /// Computes the position of the text cursor at the given X coordinate of
-/// a [`TextInput`].
+/// a [`TextInput`] whose line is moved `offset` to the left.
 fn find_cursor_position(
-    text_bounds: Rectangle,
     value: &Value,
     state: &State<Shaped>,
     x: f32,
+    offset: f32,
 ) -> Option<usize> {
-    let offset = offset(text_bounds, value, state);
     let value = value.to_string();
 
     let line = Line::of(state.value.raw().buffer());
