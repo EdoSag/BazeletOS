@@ -2,8 +2,9 @@
 
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
-    delegate_compositor, delegate_data_device, delegate_layer_shell, delegate_output,
-    delegate_seat, delegate_session_lock, delegate_shm, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_input_method_manager, delegate_layer_shell,
+    delegate_output, delegate_seat, delegate_session_lock, delegate_shm,
+    delegate_text_input_manager, delegate_xdg_shell,
     desktop::{
         LayerSurface, PopupKind, Window, WindowSurfaceType, find_popup_root_surface,
         get_popup_toplevel_coords, layer_map_for_output,
@@ -16,13 +17,14 @@ use smithay::{
             wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
         },
     },
-    utils::Serial,
+    utils::{Logical, Rectangle, Serial},
     wayland::{
         buffer::BufferHandler,
         compositor::{
             CompositorClientState, CompositorHandler, CompositorState, get_parent,
             is_sync_subsurface, with_states,
         },
+        input_method::{InputMethodHandler, PopupSurface as InputMethodPopup},
         output::OutputHandler,
         selection::{
             SelectionHandler,
@@ -43,6 +45,7 @@ use smithay::{
             },
         },
         shm::{ShmHandler, ShmState},
+        text_input::TextInputSeat,
     },
 };
 
@@ -184,6 +187,9 @@ impl SeatHandler for State {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let client = focused.and_then(|surface| self.display_handle.get_client(surface.id()).ok());
         set_data_device_focus(&self.display_handle, seat, client);
+        if self.session.is_locked() {
+            self.keep_keyboard_off_lock_screen(seat);
+        }
     }
 }
 
@@ -365,3 +371,40 @@ impl SessionLockHandler for State {
 }
 
 delegate_session_lock!(State);
+
+impl State {
+    /// While locked, no text field may reach the on-screen keyboard, and the
+    /// keyboard may type into nothing: the lock screen keeps its own keypad
+    /// (ADR 0009). Smithay hands text input to whatever has the keyboard, so
+    /// this takes it back whenever the focus changes while locked.
+    ///
+    /// The keyboard was already turned off when the app's surface lost the
+    /// keyboard; with no text input focus, Smithay ignores every text input
+    /// request and has nowhere to deliver typed text.
+    fn keep_keyboard_off_lock_screen(&self, seat: &Seat<Self>) {
+        let text_input = seat.text_input();
+        text_input.leave();
+        text_input.set_focus(None);
+    }
+}
+
+/// The on-screen keyboard has no popups (such as a list of suggested
+/// words) yet, so none are shown. Its keys are a layer surface.
+impl InputMethodHandler for State {
+    fn new_popup(&mut self, _surface: InputMethodPopup) {}
+
+    fn popup_repositioned(&mut self, _surface: InputMethodPopup) {}
+
+    fn dismiss_popup(&mut self, _surface: InputMethodPopup) {}
+
+    fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
+        self.space
+            .elements()
+            .find(|window| window.toplevel().is_some_and(|t| t.wl_surface() == parent))
+            .and_then(|window| self.space.element_geometry(window))
+            .unwrap_or_default()
+    }
+}
+
+delegate_input_method_manager!(State);
+delegate_text_input_manager!(State);

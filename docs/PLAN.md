@@ -260,7 +260,7 @@ The Zero-Trust suite already covers almost every core app: 23 Flutter apps on a 
 | Dialer | Phone | Flutter UI carries over; call handling moves from Android's telephony APIs to our telephony service |
 | Messages (SMS) | Messages | Flutter UI carries over; SMS moves from Android's APIs to our telephony service |
 | Contacts | Contacts | Linux build; connect to the system contacts store |
-| Keyboard | Keyboard: native Kotlin, Java and C++ keyboard service forked from HeliBoard, plus a Flutter companion app | Rewrite the Android keyboard service as a Wayland input method. The C++ engines (whisper.cpp, llama.cpp) build for Linux; layouts, prediction and swipe decoding need porting from Kotlin and Java |
+| Keyboard | Keyboard: native Kotlin, Java and C++ keyboard service forked from HeliBoard, plus a Flutter companion app | Rewrite the Android keyboard service as a Wayland input method. The C++ engines (whisper.cpp, llama.cpp) build for Linux; layouts, prediction and swipe decoding need porting from Kotlin and Java. Until then the system's own small keyboard reads its layout files and grows towards it ([ADR 0009](adr/0009-on-screen-keyboard.md)) |
 | Camera | Camera: native Kotlin capture on CameraX (based on GrapheneOS Camera), Flutter vault and settings | Rewrite capture on libcamera; replace Android Keystore and Tink in the vault with our keystore; quality depends on each phone's camera support |
 | Gallery | Gallery | Linux build; media access through the permission broker |
 | Browser | Browser | Depends on its engine: if it wraps Android's WebView, it needs a new one, and Servo is the candidate |
