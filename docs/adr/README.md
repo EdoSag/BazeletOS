@@ -19,4 +19,4 @@ Copy [`template.md`](template.md) to start a new record.
 | [0008](0008-default-apps-without-an-account.md) | Default apps work without a Zero-Trust account | Accepted |
 | [0009](0009-on-screen-keyboard.md) | An on-screen keyboard of our own, the only input method | Accepted |
 | [0010](0010-own-text-field.md) | A text field of our own, for right-to-left text | Accepted |
-| [0011](0011-status-services-on-d-bus.md) | Power and network status as our first D-Bus services | Proposed |
+| [0011](0011-status-services-on-d-bus.md) | Power and network status as our first D-Bus services | Accepted |

@@ -1,6 +1,6 @@
 # 0011. Power and network status as our first D-Bus services
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-02
 
 ## Context
