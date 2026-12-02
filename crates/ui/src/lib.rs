@@ -14,6 +14,7 @@ mod fingers;
 mod input_method;
 mod keys;
 pub mod runtime;
+pub mod text_field;
 mod text_input;
 pub mod widget;
 

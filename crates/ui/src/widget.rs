@@ -11,7 +11,10 @@
 use iced_core::{Alignment, Length, Padding, alignment::Horizontal, widget::text::Wrapping};
 use iced_widget::{Button, Container, Row, Space, Text, button, column, container, text};
 
-use crate::{Direction, Edge, Insets, MIN_TOUCH_TARGET, Side, row_order, runtime::Element};
+use crate::{
+    Direction, Edge, Insets, MIN_TOUCH_TARGET, Side, row_order, runtime::Element,
+    text_field::TextInput,
+};
 
 /// A row whose children are given in reading order.
 pub fn row<'a, M: 'a>(
@@ -43,6 +46,17 @@ pub fn horizontal(direction: Direction, edge: Edge) -> Horizontal {
 /// A piece of text that wraps, even inside a long word.
 pub fn label<'a>(content: impl text::IntoFragment<'a>) -> Text<'a, crate::Theme, crate::Renderer> {
     text(content).wrapping(Wrapping::WordOrGlyph)
+}
+
+/// A one-line field to type in. What is typed starts at the start edge:
+/// the left in English, the right in Hebrew. Use this, not the toolkit's
+/// `text_input`, whose cursor is in the wrong place in Hebrew.
+pub fn text_field<'a, M: Clone + 'a>(
+    direction: Direction,
+    hint: &str,
+    value: &str,
+) -> TextInput<'a, M, crate::Theme, crate::Renderer> {
+    TextInput::new(hint, value).align_x(horizontal(direction, Edge::Start))
 }
 
 /// Fills the width and puts the content at the start or the end.
