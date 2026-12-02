@@ -173,8 +173,11 @@ pub fn render<M>(
         renderer,
     );
     draw(&mut interface, renderer, theme, mouse::Cursor::Unavailable);
+    // The renderer only points at the laid out text, which the interface
+    // owns: dropped before the screenshot, no text would be drawn.
+    let pixels = screenshot(renderer, theme, size, scale);
     drop(interface);
-    screenshot(renderer, theme, size, scale)
+    pixels
 }
 
 /// One input event and where the pointer or finger was when it happened.
