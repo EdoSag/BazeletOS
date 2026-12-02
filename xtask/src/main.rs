@@ -6,12 +6,17 @@
 use std::env;
 use std::process::{Command, ExitCode};
 
+mod vm;
+
 const USAGE: &str = "\
 Usage: cargo xtask <command>
 
 Commands:
   run        Start the session in a window: lock screen, then home screen
              --touch: the mouse acts as a finger, to try touch on a desktop
+  vm         Build a Nura image with this checkout and boot it in QEMU.
+             Needs pmbootstrap, set up once with `pmbootstrap init`.
+             Arguments after `--` go to `pmbootstrap qemu`
   check      Run the checks CI runs: fmt, clippy and tests
   reset-pin  Forget the lock screen PIN, so the next run asks for a new one
   help       Show this message
@@ -24,6 +29,10 @@ enum Task {
     Run {
         touch: bool,
     },
+    /// Build an image and boot it. `qemu`: more arguments for QEMU.
+    Vm {
+        qemu: Vec<String>,
+    },
     Check,
     ResetPin,
     Help,
@@ -34,13 +43,18 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Task, String> {
     let mut args = args.into_iter();
     let mut task = match args.next().as_deref() {
         Some("run") => Task::Run { touch: false },
+        Some("vm") => Task::Vm { qemu: Vec::new() },
         Some("check") => Task::Check,
         Some("reset-pin") => Task::ResetPin,
         None | Some("help" | "--help" | "-h") => Task::Help,
         Some(other) => return Err(format!("unknown command `{other}`")),
     };
-    for extra in args {
+    while let Some(extra) = args.next() {
         match (&mut task, extra.as_str()) {
+            (Task::Vm { qemu }, "--") => {
+                qemu.extend(args);
+                break;
+            }
             (Task::Run { touch }, "--touch") if !*touch => *touch = true,
             _ => return Err(format!("unexpected argument `{extra}`")),
         }
@@ -130,6 +144,7 @@ fn check() -> bool {
 fn main() -> ExitCode {
     let ok = match parse(env::args().skip(1)) {
         Ok(Task::Run { touch }) => run(touch),
+        Ok(Task::Vm { qemu }) => vm::run(&qemu),
         Ok(Task::Check) => check(),
         Ok(Task::ResetPin) => reset_pin(),
         Ok(Task::Help) => {
@@ -164,6 +179,13 @@ mod tests {
             Ok(Task::Run { touch: true })
         );
         assert_eq!(parse(args(&["check"])), Ok(Task::Check));
+        assert_eq!(parse(args(&["vm"])), Ok(Task::Vm { qemu: vec![] }));
+        assert_eq!(
+            parse(args(&["vm", "--", "--no-kvm", "-m", "2048"])),
+            Ok(Task::Vm {
+                qemu: args(&["--no-kvm", "-m", "2048"])
+            })
+        );
         assert_eq!(parse(args(&["reset-pin"])), Ok(Task::ResetPin));
     }
 
@@ -179,5 +201,7 @@ mod tests {
         assert!(parse(args(&["run", "extra"])).is_err());
         assert!(parse(args(&["run", "--touch", "--touch"])).is_err());
         assert!(parse(args(&["check", "--touch"])).is_err());
+        assert!(parse(args(&["vm", "--no-kvm"])).is_err());
+        assert!(parse(args(&["run", "--", "x"])).is_err());
     }
 }
