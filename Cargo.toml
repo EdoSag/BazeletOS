@@ -15,7 +15,9 @@ authd = { path = "crates/authd" }
 branding = { path = "crates/branding" }
 control = { path = "crates/control" }
 i18n = { path = "crates/i18n" }
+services = { path = "crates/services" }
 ui = { path = "crates/ui" }
+zbus = "6.6.0"
 
 [workspace.lints.rust]
 # `unsafe` needs a reason. Allow it on the smallest item that needs it,
