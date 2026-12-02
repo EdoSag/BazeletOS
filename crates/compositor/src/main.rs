@@ -1,6 +1,7 @@
 //! The Wayland compositor.
 //!
-//! For now it runs nested, as a window on a desktop. It starts locked,
+//! It runs as a window when started on a desktop (`WAYLAND_DISPLAY` or
+//! `DISPLAY` is set), and takes the real screen otherwise. It starts locked,
 //! starts `authd`, the lock screen, the shell and the on-screen keyboard,
 //! and shows only the lock screen until `authd` grants an unlock.
 //!
@@ -12,6 +13,7 @@ mod backend;
 mod children;
 mod handlers;
 mod input;
+mod screen;
 mod session;
 mod state;
 mod touch;
@@ -227,7 +229,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if options.touch {
         tracing::info!("the mouse acts as a finger: hold the left button to touch");
     }
-    backend::init(&handle, &mut state)?;
+    if on_a_desktop(|name| std::env::var_os(name)) {
+        backend::init(&handle, &mut state)?;
+    } else {
+        screen::init(&handle, &mut state)?;
+    }
     tracing::info!(socket = ?state.socket_name, "{} is running", branding::PRODUCT_NAME);
 
     handle.insert_source(Timer::immediate(), |_, _, data| {
@@ -255,6 +261,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     data.lock_screen.stop();
     data.auth.stop();
     Ok(())
+}
+
+/// Whether a desktop is running that the compositor can open a window on.
+/// An empty variable counts as not set.
+fn on_a_desktop(var: impl Fn(&str) -> Option<OsString>) -> bool {
+    ["WAYLAND_DISPLAY", "DISPLAY"]
+        .into_iter()
+        .any(|name| var(name).is_some_and(|value| !value.is_empty()))
 }
 
 /// What the command line asked for.
@@ -289,6 +303,21 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<OsString> {
         list.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn a_desktop_is_found_by_its_display_variables() {
+        let with = |set: &'static [(&'static str, &'static str)]| {
+            on_a_desktop(move |name| {
+                set.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(value))
+            })
+        };
+        assert!(with(&[("WAYLAND_DISPLAY", "wayland-0")]));
+        assert!(with(&[("DISPLAY", ":0")]));
+        assert!(!with(&[]));
+        assert!(!with(&[("DISPLAY", ""), ("HOME", "/home/user")]));
     }
 
     #[test]

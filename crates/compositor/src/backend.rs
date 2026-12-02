@@ -1,4 +1,4 @@
-//! The nested backend: the compositor runs as a window on a desktop.
+//! The window backend: the compositor runs as a window on a desktop.
 //!
 //! This is how the system is developed and tested before it runs on a phone.
 
@@ -172,7 +172,7 @@ fn draw(
 }
 
 /// Tells clients a frame was shown, so they draw the next one.
-fn send_frame_callbacks(state: &State, output: &Output) {
+pub fn send_frame_callbacks(state: &State, output: &Output) {
     let time = state.start_time.elapsed();
     let throttle = Some(Duration::ZERO);
 
