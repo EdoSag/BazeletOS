@@ -4,7 +4,7 @@
 //! Nura's tool `pmbootstrap` does the work. This command copies our two
 //! packages into the local package tree, builds them from this checkout,
 //! builds an image for the QEMU device and boots it. The base stays
-//! Nura's, untouched: we only add files next to it (ADR 0002, ADR 0011).
+//! Nura's, untouched: we only add files next to it (ADR 0002, ADR 0012).
 //!
 //! Not run against a real `pmbootstrap` yet, see `packaging/nura/README.md`.
 

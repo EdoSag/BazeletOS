@@ -1,7 +1,7 @@
 # Packages for Nura
 
 BazeletOS is a layer on Nura (formerly postmarketOS): Nura's base is used
-as it is, and these two packages are added on top (ADR 0002, ADR 0011).
+as it is, and these two packages are added on top (ADR 0002, ADR 0012).
 
 | Package | What it is |
 | --- | --- |
