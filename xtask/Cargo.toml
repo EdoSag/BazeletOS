@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 authd.workspace = true
+branding.workspace = true
 
 [lints]
 workspace = true

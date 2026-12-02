@@ -1,0 +1,20 @@
+[package]
+name = "services"
+description = "The D-Bus contract between the system services and the programs that ask them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+branding.workspace = true
+zbus.workspace = true
+
+[features]
+# A private message bus for tests. Needs `dbus-daemon`.
+testing = []
+
+[lints]
+workspace = true

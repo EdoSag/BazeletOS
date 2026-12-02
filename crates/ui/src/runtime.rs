@@ -123,6 +123,8 @@ const FONT_BOLD_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Heebo-Bold.
 const TEXT_SIZE: f32 = 16.0;
 /// The height of the bar along the bottom edge, in logical pixels.
 pub const BAR_HEIGHT: u32 = 56;
+/// The height of the status bar along the top edge, in logical pixels.
+pub const STATUS_HEIGHT: u32 = 28;
 /// The height of the on-screen keyboard, in logical pixels.
 pub const KEYBOARD_HEIGHT: u32 = 232;
 /// The size of an app window before the compositor says otherwise.
@@ -173,8 +175,11 @@ pub fn render<M>(
         renderer,
     );
     draw(&mut interface, renderer, theme, mouse::Cursor::Unavailable);
+    // The renderer only points at the laid out text, which the interface
+    // owns: dropped before the screenshot, no text would be drawn.
+    let pixels = screenshot(renderer, theme, size, scale);
     drop(interface);
-    screenshot(renderer, theme, size, scale)
+    pixels
 }
 
 /// One input event and where the pointer or finger was when it happened.
@@ -356,6 +361,9 @@ pub enum Role {
     /// The bar along the bottom edge, above apps, with the buttons that go
     /// home and show the open apps. Apps are sized to leave it room.
     Bar,
+    /// The status bar along the top edge, above apps, with the clock, the
+    /// network and the battery. Apps are sized to leave it room.
+    Status,
     /// An ordinary app window.
     Window,
     /// The on-screen keyboard along the bottom edge, above the bar.
@@ -434,6 +442,13 @@ pub trait Program {
         Vec::new()
     }
 
+    /// The file in [`Config::wake`] has something to read: another thread
+    /// of the program has news. Read the file empty, or this is called
+    /// again at once.
+    fn woken(&mut self) -> Vec<Action> {
+        Vec::new()
+    }
+
     /// On-screen keyboard only: the text field it types into changed, or
     /// `None` if no field wants text any more. The keyboard is on screen
     /// exactly while there is a field.
@@ -445,8 +460,9 @@ pub trait Program {
 pub enum Kind {
     /// An app with one window.
     App,
-    /// The home screen behind all apps, and the bar above them along the
-    /// bottom edge. Needs the shell's connection.
+    /// The home screen behind all apps, and above them the status bar along
+    /// the top edge and the bar along the bottom edge. Needs the shell's
+    /// connection.
     Home,
     /// The lock screen. Takes the session lock as soon as it starts, and
     /// stops if it cannot. Needs the lock screen's connection.
@@ -470,6 +486,10 @@ pub struct Config {
     /// A file to watch, such as a control socket. [`Program::readable`] is
     /// called when it has something to read.
     pub watch: Option<OwnedFd>,
+    /// A second file to watch, that another thread of the program writes
+    /// to when it has news. [`Program::woken`] is called when it has
+    /// something to read.
+    pub wake: Option<OwnedFd>,
 }
 
 /// Why a program could not run.
@@ -570,6 +590,23 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
             bar.set_keyboard_interactivity(KeyboardInteractivity::None);
             bar.commit();
             runtime.views.push(View::new(Role::Bar, Keep::Layer(bar)));
+
+            let surface = runtime.compositor.create_surface(&qh);
+            let status = layers.create_layer_surface(
+                &qh,
+                surface,
+                Layer::Top,
+                Some(format!("{}.Status", config.app_id)),
+                Some(&output),
+            );
+            status.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+            status.set_size(0, STATUS_HEIGHT);
+            status.set_exclusive_zone(STATUS_HEIGHT as i32);
+            status.set_keyboard_interactivity(KeyboardInteractivity::None);
+            status.commit();
+            runtime
+                .views
+                .push(View::new(Role::Status, Keep::Layer(status)));
         }
         Kind::Keyboard => {
             let manager: ZwpInputMethodManagerV2 = globals.bind(&qh, 1..=1, ())?;
@@ -590,6 +627,17 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
             Generic::new(fd, Interest::READ, Mode::Level),
             |_, _, runtime| {
                 let actions = runtime.program.readable();
+                runtime.pending.extend(actions);
+                runtime.mark_all_dirty();
+                Ok(PostAction::Continue)
+            },
+        )?;
+    }
+    if let Some(fd) = config.wake {
+        event_loop.handle().insert_source(
+            Generic::new(fd, Interest::READ, Mode::Level),
+            |_, _, runtime| {
+                let actions = runtime.program.woken();
                 runtime.pending.extend(actions);
                 runtime.mark_all_dirty();
                 Ok(PostAction::Continue)

@@ -69,11 +69,23 @@ pub enum Text {
     NoOpenApps,
     /// About: the empty text field where the keyboard can be tried.
     TryTyping,
+    /// Status bar: connected over Wi-Fi.
+    Wifi,
+    /// Status bar: connected over the mobile network.
+    MobileNetwork,
+    /// Status bar: connected by cable.
+    WiredNetwork,
+    /// Status bar: connected in some other way.
+    OtherNetwork,
+    /// Status bar: not connected to any network.
+    NoNetwork,
+    /// Status bar: connected, but the internet cannot be reached.
+    NoInternet,
 }
 
 impl Text {
     /// Every text, for tests.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 34] = [
         Self::EnterPin,
         Self::ChoosePin,
         Self::ConfirmPin,
@@ -102,6 +114,12 @@ impl Text {
         Self::OpenApps,
         Self::NoOpenApps,
         Self::TryTyping,
+        Self::Wifi,
+        Self::MobileNetwork,
+        Self::WiredNetwork,
+        Self::OtherNetwork,
+        Self::NoNetwork,
+        Self::NoInternet,
     ];
 }
 
@@ -140,6 +158,12 @@ pub const fn tr(locale: Locale, text: Text) -> &'static str {
             Text::OpenApps => "Open apps",
             Text::NoOpenApps => "No apps are open",
             Text::TryTyping => "Try typing here",
+            Text::Wifi => "Wi-Fi",
+            Text::MobileNetwork => "Mobile",
+            Text::WiredNetwork => "Wired",
+            Text::OtherNetwork => "Connected",
+            Text::NoNetwork => "No network",
+            Text::NoInternet => "No internet",
         },
         Locale::He => match text {
             Text::EnterPin => "יש להזין את הקוד",
@@ -172,6 +196,12 @@ pub const fn tr(locale: Locale, text: Text) -> &'static str {
             Text::OpenApps => "יישומים פתוחים",
             Text::NoOpenApps => "אין יישומים פתוחים",
             Text::TryTyping => "אפשר לנסות להקליד כאן",
+            Text::Wifi => "רשת Wi-Fi",
+            Text::MobileNetwork => "סלולרי",
+            Text::WiredNetwork => "קווי",
+            Text::OtherNetwork => "מחובר",
+            Text::NoNetwork => "אין רשת",
+            Text::NoInternet => "אין אינטרנט",
         },
     }
 }

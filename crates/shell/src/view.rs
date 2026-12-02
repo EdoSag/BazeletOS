@@ -1,10 +1,11 @@
-//! The home screen, the list of open apps, and the bar along the bottom.
+//! The home screen, the list of open apps, the status bar along the top and
+//! the bar along the bottom.
 //!
 //! Everything here is written in reading order and placed through
 //! `ui::widget`, so the same code gives the English and the Hebrew layout.
 
 use control::AppEntry;
-use i18n::{Text, isolate_unknown, messages, tr};
+use i18n::{Direction, Text, isolate_ltr, isolate_unknown, messages, tr};
 use iced_core::{Alignment, Background, Border, Color, Length, Padding, Theme};
 use iced_widget::{Column, Space, button, column, container};
 use ui::{
@@ -13,12 +14,24 @@ use ui::{
     widget::{align, label, padding, row, scroll_list, small_button},
 };
 
-use crate::model::{Message, Model, Screen};
+use crate::model::{
+    BatteryLook, Message, Model, NetworkLine, SIGNAL_BARS, Screen, battery_look, network_line,
+};
+use services::power::Battery;
 
 /// Apps per row of the grid.
 const COLUMNS: usize = 4;
 /// Space around a screen's content.
 const MARGIN: f32 = 20.0;
+/// Space between the top of the screen and the home screen's content: the
+/// status bar covers the top of the screen.
+const TOP: f32 = MARGIN + ui::runtime::STATUS_HEIGHT as f32;
+/// The size of the status bar's text.
+const STATUS_TEXT: f32 = 13.0;
+/// The battery's fill when it is plugged in.
+const PLUGGED_IN: u32 = 0x4ade80;
+/// The battery's fill when it is nearly empty.
+const LOW: u32 = 0xf87171;
 /// Colours for app tiles, used in turn.
 const TILE_COLORS: [u32; 6] = [0x3b82f6, 0x22c55e, 0xf59e0b, 0xef4444, 0x8b5cf6, 0x06b6d4];
 
@@ -137,6 +150,140 @@ fn open_apps(model: &Model) -> Element<'_, Message> {
     column![heading, Space::new().height(14), body].into()
 }
 
+/// The colour of the status bar's text and drawings.
+fn ink(theme: &Theme) -> Color {
+    theme.palette().text
+}
+
+/// A filled box, for the drawings on the status bar.
+fn block<'a>(
+    width: f32,
+    height: f32,
+    color: impl Fn(&Theme) -> Color + 'a,
+) -> Element<'a, Message> {
+    container(Space::new())
+        .width(width)
+        .height(height)
+        .style(move |theme: &Theme| container::Style {
+            background: Some(Background::Color(color(theme))),
+            border: Border {
+                radius: 1.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Signal strength as bars that rise towards the end edge, `lit` of them
+/// bright.
+fn signal<'a>(direction: Direction, lit: u8) -> Element<'a, Message> {
+    let bars = (0..SIGNAL_BARS)
+        .flat_map(|bar| {
+            let height = 4.0 + 3.0 * f32::from(bar);
+            // An unlit bar stays faintly visible, to show what is missing.
+            let color = move |theme: &Theme| {
+                let ink = ink(theme);
+                if bar < lit { ink } else { ink.scale_alpha(0.3) }
+            };
+            [Space::new().width(2).into(), block(3.0, height, color)]
+        })
+        .collect();
+    row(direction, bars).align_y(Alignment::End).into()
+}
+
+/// What the status bar shows of the network: the kind of connection, its
+/// signal, and a warning when the internet cannot be reached.
+fn network<'a>(model: &Model, line: NetworkLine) -> Vec<Element<'a, Message>> {
+    let direction = model.locale.direction();
+    let mut items = vec![label(tr(model.locale, line.kind)).size(STATUS_TEXT).into()];
+    if line.no_internet {
+        items.push(Space::new().width(6).into());
+        items.push(
+            label(tr(model.locale, Text::NoInternet))
+                .size(STATUS_TEXT)
+                .color(rgb(LOW))
+                .into(),
+        );
+    }
+    if let Some(lit) = line.bars {
+        items.push(Space::new().width(4).into());
+        items.push(signal(direction, lit));
+    }
+    items
+}
+
+/// The battery: its level as a number and as a drawing that fills from the
+/// start edge, with a plus sign while it is plugged in.
+fn battery<'a>(direction: Direction, battery: Battery) -> Vec<Element<'a, Message>> {
+    /// The inside of the drawing, where the level is shown.
+    const INNER: (f32, f32) = (18.0, 6.0);
+    const FRAME: f32 = 3.0;
+
+    let look = battery_look(battery);
+    let color = move |theme: &Theme| match look {
+        BatteryLook::Normal => ink(theme),
+        BatteryLook::Low => rgb(LOW),
+        BatteryLook::PluggedIn => rgb(PLUGGED_IN),
+    };
+    // At least a sliver, so a nearly empty battery does not look broken.
+    let level = (INNER.0 * f32::from(battery.percent) / 100.0).max(1.0);
+    let body = container(align(direction, Edge::Start, block(level, INNER.1, color)))
+        .width(INNER.0 + 2.0 * FRAME)
+        .height(INNER.1 + 2.0 * FRAME)
+        .padding(FRAME)
+        .style(|theme: &Theme| container::Style {
+            border: Border {
+                color: ink(theme),
+                width: 1.0,
+                radius: 3.0.into(),
+            },
+            ..container::Style::default()
+        });
+    let tip = block(2.0, 5.0, ink);
+
+    // Digits and a percent sign have no direction of their own.
+    let percent = isolate_ltr(&format!("{}%", battery.percent));
+    let mut items = vec![label(percent).size(STATUS_TEXT).into()];
+    if look == BatteryLook::PluggedIn {
+        items.push(label("+").size(STATUS_TEXT).color(rgb(PLUGGED_IN)).into());
+    }
+    items.push(Space::new().width(5).into());
+    items.push(body.into());
+    items.push(tip);
+    items
+}
+
+/// The status bar along the top edge: the clock at the start, the network
+/// and the battery at the end. It sits above apps. A part whose service is
+/// not running is left out.
+pub fn status(model: &Model) -> Element<'_, Message> {
+    let direction = model.locale.direction();
+    let mut items: Vec<Element<'_, Message>> = vec![
+        label(model.clock.time()).size(STATUS_TEXT).into(),
+        Space::new().width(Length::Fill).into(),
+    ];
+    if let Some(line) = model.status.network.map(network_line) {
+        items.extend(network(model, line));
+    }
+    if let Some(level) = model.status.battery {
+        items.push(Space::new().width(12).into());
+        items.extend(battery(direction, level));
+    }
+    container(row(direction, items))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_y(Length::Fill)
+        .padding([0, 12])
+        .style(|theme: &Theme| container::Style {
+            background: Some(Background::Color(
+                theme.extended_palette().background.weak.color,
+            )),
+            ..container::Style::default()
+        })
+        .into()
+}
+
 /// The bar along the bottom edge: Home, and the list of open apps. It sits
 /// above apps, so these always work while the session is unlocked.
 pub fn bar(model: &Model) -> Element<'_, Message> {
@@ -217,10 +364,12 @@ pub fn home(model: &Model) -> Element<'_, Message> {
             }),
         );
     }
-    // The bar covers the bottom of the screen, so the content stops above
-    // it: the last row of a long list can still be scrolled into view.
+    // The status bar covers the top of the screen and the bar the bottom,
+    // so the content stays between them: the last row of a long list can
+    // still be scrolled into view.
     content
         .padding(Padding {
+            top: TOP,
             bottom: MARGIN + ui::runtime::BAR_HEIGHT as f32,
             ..Padding::new(MARGIN)
         })
@@ -309,7 +458,8 @@ mod tests {
 
     #[test]
     fn lock_is_large_enough_to_touch() {
-        // Lock is the last thing on the top bar, MARGIN from the end edge.
+        // Lock is the last thing on the top bar, MARGIN from the end edge
+        // and just below the status bar.
         // Taps just inside a 44 pixel square from that corner all hit it.
         let end = SIZE.0 as f32 - MARGIN;
         let near = 1.0;
@@ -317,7 +467,7 @@ mod tests {
         for locale in Locale::ALL {
             for (inward, down) in [(near, near), (far, near), (near, far), (far, far)] {
                 assert_eq!(
-                    tap(locale, end - inward, MARGIN + down),
+                    tap(locale, end - inward, TOP + down),
                     vec![Message::Lock],
                     "{locale:?}"
                 );
@@ -330,7 +480,7 @@ mod tests {
         // The first tile is in the first quarter of the grid from the start
         // edge, below the bar.
         let column = (SIZE.0 as f32 - 2.0 * MARGIN) / COLUMNS as f32;
-        let icon_y = MARGIN + ui::MIN_TOUCH_TARGET + 28.0 + 30.0;
+        let icon_y = TOP + ui::MIN_TOUCH_TARGET + 28.0 + 30.0;
         for locale in Locale::ALL {
             assert_eq!(
                 tap(locale, MARGIN + column / 2.0, icon_y),
@@ -412,7 +562,7 @@ mod tests {
     fn the_open_apps_switch_and_close_by_touch_in_both_languages() {
         // The list starts below the top bar and the heading; the first row
         // is about 52 pixels tall.
-        let first_row = MARGIN + ui::MIN_TOUCH_TARGET + 28.0 + 27.0 + 14.0 + 26.0;
+        let first_row = TOP + ui::MIN_TOUCH_TARGET + 28.0 + 27.0 + 14.0 + 26.0;
         let second_row = first_row + 52.0 + 10.0;
         for locale in Locale::ALL {
             let model = with_open_apps(locale);
@@ -487,7 +637,7 @@ mod tests {
     fn dragging_on_the_open_apps_scrolls_them_in_both_languages() {
         // Same rows as in the switch and close test: each row and the
         // space after it are 62 pixels.
-        let first_row = MARGIN + ui::MIN_TOUCH_TARGET + 28.0 + 27.0 + 14.0 + 26.0;
+        let first_row = TOP + ui::MIN_TOUCH_TARGET + 28.0 + 27.0 + 14.0 + 26.0;
         let row = 52.0 + 10.0;
         for locale in Locale::ALL {
             let model = with_many_open_apps(locale);
@@ -515,7 +665,7 @@ mod tests {
 
     #[test]
     fn a_tap_on_a_long_open_apps_list_still_switches() {
-        let first_row = MARGIN + ui::MIN_TOUCH_TARGET + 28.0 + 27.0 + 14.0 + 26.0;
+        let first_row = TOP + ui::MIN_TOUCH_TARGET + 28.0 + 27.0 + 14.0 + 26.0;
         for locale in Locale::ALL {
             let model = with_many_open_apps(locale);
             let point = iced_core::Point::new(from_start(locale, MARGIN + 40.0), first_row);
@@ -558,6 +708,149 @@ mod tests {
             assert_eq!(pixels.len(), (SIZE.0 * SIZE.1 * 4) as usize);
             let background = &pixels[..4];
             assert!(pixels.chunks_exact(4).any(|pixel| pixel != background));
+        }
+    }
+
+    use services::{
+        client::Status,
+        network::{Connectivity, Kind, Network},
+        power::BatteryState,
+    };
+
+    const STATUS_SIZE: (u32, u32) = (SIZE.0, ui::runtime::STATUS_HEIGHT);
+
+    fn with_status(locale: Locale, battery: Option<Battery>, network: Option<Network>) -> Model {
+        let mut model = model(locale);
+        model.status = Status { battery, network };
+        model
+    }
+
+    fn render_status(model: &Model) -> Vec<u8> {
+        let mut renderer = ui::runtime::renderer();
+        let pixels = ui::runtime::render(
+            &mut renderer,
+            &ui::runtime::theme(),
+            status(model),
+            STATUS_SIZE,
+            1,
+        );
+        assert_eq!(pixels.len(), (STATUS_SIZE.0 * STATUS_SIZE.1 * 4) as usize);
+        pixels
+    }
+
+    /// The leftmost and rightmost columns that hold exactly this colour.
+    fn span(pixels: &[u8], color: u32) -> Option<(u32, u32)> {
+        let wanted = [(color >> 16) as u8, (color >> 8) as u8, color as u8];
+        let xs = pixels
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[..3] == wanted)
+            .map(|(index, _)| index as u32 % STATUS_SIZE.0);
+        xs.fold(None, |span, x| match span {
+            None => Some((x, x)),
+            Some((low, high)) => Some((low.min(x), high.max(x))),
+        })
+    }
+
+    fn charging(percent: u8) -> Option<Battery> {
+        Some(Battery {
+            percent,
+            state: BatteryState::Charging,
+        })
+    }
+
+    #[test]
+    fn the_battery_is_at_the_end_edge_in_both_languages() {
+        let width = STATUS_SIZE.0;
+        let english = render_status(&with_status(Locale::En, charging(50), None));
+        let (_, right) = span(&english, PLUGGED_IN).expect("the battery is drawn");
+        assert!(right > width * 3 / 4, "{right}");
+
+        let hebrew = render_status(&with_status(Locale::He, charging(50), None));
+        let (left, _) = span(&hebrew, PLUGGED_IN).expect("the battery is drawn");
+        assert!(left < width / 4, "{left}");
+
+        // A mirror image: as far from the left there as from the right
+        // here.
+        assert!((left as i32 - (width - 1 - right) as i32).abs() <= 1);
+    }
+
+    /// How many pixels have the plugged-in colour: the level inside the
+    /// drawing, and the plus sign, which stays the same.
+    fn plugged_in_pixels(percent: u8) -> usize {
+        let pixels = render_status(&with_status(Locale::En, charging(percent), None));
+        let wanted = [
+            (PLUGGED_IN >> 16) as u8,
+            (PLUGGED_IN >> 8) as u8,
+            PLUGGED_IN as u8,
+        ];
+        pixels
+            .chunks_exact(4)
+            .filter(|pixel| pixel[..3] == wanted)
+            .count()
+    }
+
+    #[test]
+    fn the_drawing_fills_with_the_level() {
+        assert!(plugged_in_pixels(20) < plugged_in_pixels(60));
+        assert!(plugged_in_pixels(60) < plugged_in_pixels(100));
+        // Even an empty battery shows a sliver.
+        assert!(plugged_in_pixels(0) > 0);
+    }
+
+    #[test]
+    fn a_part_without_its_service_is_left_out() {
+        let empty = render_status(&with_status(Locale::En, None, None));
+        assert_eq!(span(&empty, PLUGGED_IN), None);
+        let with_network = render_status(&with_status(
+            Locale::En,
+            None,
+            Some(Network {
+                kind: Kind::Wifi,
+                connectivity: Connectivity::Full,
+                signal: Some(100),
+            }),
+        ));
+        assert!(empty != with_network);
+    }
+
+    #[test]
+    fn no_internet_is_warned_about_in_both_languages() {
+        for locale in Locale::ALL {
+            let network = |connectivity| {
+                Some(Network {
+                    kind: Kind::Wifi,
+                    connectivity,
+                    signal: Some(70),
+                })
+            };
+            let fine = render_status(&with_status(locale, None, network(Connectivity::Full)));
+            let limited = render_status(&with_status(locale, None, network(Connectivity::Limited)));
+            assert!(fine != limited, "{locale:?}");
+        }
+    }
+
+    #[test]
+    fn the_status_bar_fits_at_its_fullest() {
+        // The longest texts with every part showing must not push the
+        // battery off the bar or wrap onto a second line.
+        for locale in Locale::ALL {
+            let mut model = with_status(
+                locale,
+                charging(100),
+                Some(Network {
+                    kind: Kind::Wifi,
+                    connectivity: Connectivity::Limited,
+                    signal: Some(100),
+                }),
+            );
+            model.clock = crate::model::Clock {
+                hour: 23,
+                minute: 59,
+            };
+            let pixels = render_status(&model);
+            let (left, right) = span(&pixels, PLUGGED_IN).expect("the battery is drawn");
+            assert!(left >= 8 && right < STATUS_SIZE.0 - 8, "{locale:?}");
         }
     }
 }

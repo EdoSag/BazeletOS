@@ -17,6 +17,14 @@ pub const SYSTEM_ID: &str = "bazeletos";
 /// The reverse-DNS prefix for application IDs and D-Bus names.
 pub const APP_ID_PREFIX: &str = "dev.sagron.bazeletos";
 
+/// The name of the environment variable that says which message bus the
+/// system services are on: `session` for the session bus, as when running
+/// in a window on a desktop, anything else for the system bus.
+#[must_use]
+pub fn service_bus_variable() -> String {
+    format!("{}_SERVICE_BUS", SYSTEM_ID.to_uppercase())
+}
+
 /// A component of the system that needs its own application ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Component {
@@ -32,6 +40,10 @@ pub enum Component {
     About,
     /// The on-screen keyboard.
     Keyboard,
+    /// The service that tells the battery's state.
+    Power,
+    /// The service that tells the network's state.
+    Network,
 }
 
 impl Component {
@@ -44,6 +56,8 @@ impl Component {
             Self::Auth => "Auth",
             Self::About => "About",
             Self::Keyboard => "Keyboard",
+            Self::Power => "Power",
+            Self::Network => "Network",
         }
     }
 
@@ -87,6 +101,8 @@ mod tests {
             Component::Auth,
             Component::About,
             Component::Keyboard,
+            Component::Power,
+            Component::Network,
         ] {
             let id = component.app_id();
             assert!(is_valid_bus_name(&id), "{id} is not a valid bus name");

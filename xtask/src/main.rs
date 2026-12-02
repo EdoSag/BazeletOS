@@ -4,7 +4,8 @@
 //! shell scripts to maintain.
 
 use std::env;
-use std::process::{Command, ExitCode};
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitCode};
 
 mod vm;
 
@@ -64,13 +65,63 @@ fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Task, String> {
 
 /// Runs `cargo` with `args` and reports whether it succeeded.
 fn cargo(args: &[&str]) -> bool {
+    cargo_with(args, &[])
+}
+
+/// Runs `cargo` with `args` and extra environment variables, and reports
+/// whether it succeeded.
+fn cargo_with(args: &[&str], variables: &[(String, String)]) -> bool {
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     println!("$ cargo {}", args.join(" "));
-    match Command::new(cargo).args(args).status() {
+    let mut command = Command::new(cargo);
+    command.args(args).envs(variables.iter().cloned());
+    match command.status() {
         Ok(status) => status.success(),
         Err(error) => {
             eprintln!("could not start cargo: {error}");
             false
+        }
+    }
+}
+
+/// Where cargo puts the programs it builds for development.
+fn build_dir() -> PathBuf {
+    env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target"),
+            PathBuf::from,
+        )
+        .join("debug")
+}
+
+/// The system services, running for as long as this value lives.
+///
+/// On a phone the init system starts them and they answer on the system
+/// bus. On a desktop nothing may be installed there, so they are started
+/// here and answer on the session bus.
+struct Services(Vec<Child>);
+
+impl Services {
+    fn start() -> Self {
+        let children = ["powerd", "netd"]
+            .into_iter()
+            .filter_map(|name| {
+                Command::new(build_dir().join(name))
+                    .env(branding::service_bus_variable(), "session")
+                    .spawn()
+                    .inspect_err(|error| eprintln!("could not start {name}: {error}"))
+                    .ok()
+            })
+            .collect();
+        Self(children)
+    }
+}
+
+impl Drop for Services {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -81,6 +132,10 @@ fn run(touch: bool) -> bool {
     // all of them are built first.
     cargo(&[
         "build",
+        "--package",
+        "powerd",
+        "--package",
+        "netd",
         "--package",
         "compositor",
         "--package",
@@ -94,11 +149,17 @@ fn run(touch: bool) -> bool {
         "--package",
         "about",
     ]) && {
+        // Without them, or without a session bus, the status bar shows the
+        // clock alone.
+        let _services = Services::start();
         let mut args = vec!["run", "--quiet", "--package", "compositor"];
         if touch {
             args.extend(["--", "--touch"]);
         }
-        cargo(&args)
+        cargo_with(
+            &args,
+            &[(branding::service_bus_variable(), "session".to_owned())],
+        )
     }
 }
 
