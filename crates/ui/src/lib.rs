@@ -10,6 +10,7 @@
 //! shows screens on Wayland surfaces. See
 //! `docs/adr/0004-ui-toolkit-and-font.md`.
 
+mod drag_scroll;
 mod fingers;
 mod input_method;
 mod keys;
