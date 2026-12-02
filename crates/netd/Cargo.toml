@@ -1,0 +1,20 @@
+[package]
+name = "netd"
+description = "Tells the network's state over D-Bus."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+branding.workspace = true
+services.workspace = true
+
+[dev-dependencies]
+services = { workspace = true, features = ["testing"] }
+zbus.workspace = true
+
+[lints]
+workspace = true
