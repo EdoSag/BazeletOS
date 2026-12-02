@@ -7,12 +7,12 @@
 use std::process::ExitCode;
 
 use i18n::{Locale, Text, tr, tr_name};
-use iced_core::{Length, alignment::Horizontal};
-use iced_widget::{Space, button, column, text_input};
+use iced_core::Length;
+use iced_widget::{Space, button, column};
 use ui::{
     Edge,
     runtime::{Action, Config, Element, FONT_BOLD, Kind, Program, Role},
-    widget::{align, centered, label},
+    widget::{align, centered, label, text_field},
 };
 
 struct About {
@@ -58,14 +58,10 @@ impl Program for About {
                 label(tr(self.locale, Text::AboutBody)).size(16)
             ),
             Space::new().height(20),
-            text_input(tr(self.locale, Text::TryTyping), &self.typed)
+            text_field(direction, tr(self.locale, Text::TryTyping), &self.typed)
                 .on_input(Message::Typed)
                 .size(18)
-                .padding(12)
-                .align_x(match direction {
-                    ui::Direction::Ltr => Horizontal::Left,
-                    ui::Direction::Rtl => Horizontal::Right,
-                }),
+                .padding(12),
             Space::new().height(Length::Fill),
             button(centered(label(tr(self.locale, Text::Close)).size(18)))
                 .width(Length::Fill)

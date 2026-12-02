@@ -186,7 +186,7 @@ pub type Input = (Event, mouse::Cursor);
 /// Events are applied one at a time because a quick tap can arrive as a
 /// press and a lift in one batch, and each must be checked against where
 /// the finger was at that moment.
-fn apply<M>(
+pub(crate) fn apply<M>(
     interface: &mut UserInterface<'_, M, Theme, Renderer>,
     renderer: &mut Renderer,
     clipboard: &mut Clipboard,
@@ -306,7 +306,7 @@ pub fn drag(from: Point, to: Point, steps: u32) -> Vec<Input> {
     input
 }
 
-fn draw<M>(
+pub(crate) fn draw<M>(
     interface: &mut UserInterface<'_, M, Theme, Renderer>,
     renderer: &mut Renderer,
     theme: &Theme,
@@ -1687,7 +1687,7 @@ mod tests {
 
     /// A text field filling the screen, which sends what it holds.
     fn one_field(value: &str) -> Element<'_, Message> {
-        iced_widget::text_input("", value)
+        crate::widget::text_field(crate::Direction::Ltr, "", value)
             .on_input(Message::Typed)
             .width(Length::Fill)
             .into()
