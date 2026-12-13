@@ -1,0 +1,19 @@
+[package]
+name = "e2e"
+description = "End-to-end test of the session: starts the real compositor on an X server and drives it like a person would."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+branding.workspace = true
+rustix = { version = "1", features = ["process"] }
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
+wayland-client = "0.31"
+x11rb = { version = "0.13", features = ["xtest"] }
+
+[lints]
+workspace = true

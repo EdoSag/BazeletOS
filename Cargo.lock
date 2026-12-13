@@ -646,6 +646,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "e2e"
+version = "0.0.0"
+dependencies = [
+ "branding",
+ "rustix 1.1.6",
+ "smithay-client-toolkit 0.21.1",
+ "wayland-client",
+ "x11rb",
+]
+
+[[package]]
 name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
