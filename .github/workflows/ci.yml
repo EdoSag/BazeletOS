@@ -33,6 +33,27 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
+  e2e:
+    name: end-to-end session test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      # The build libraries above, plus a virtual X server and Mesa's
+      # software renderer for the compositor's window.
+      - name: Install system libraries
+        run: sudo apt-get update && sudo apt-get install --yes libxkbcommon-dev libudev-dev libinput-dev libseat-dev libgbm-dev libdrm-dev dbus-daemon xvfb libxkbcommon-x11-0 libegl1 libegl-mesa0 libgl1-mesa-dri
+      - name: End-to-end test
+        run: cargo xtask e2e
+      - name: Keep the pictures of each step
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-pictures
+          path: target/e2e
+          if-no-files-found: ignore
+
   audit:
     name: dependency audit
     runs-on: ubuntu-24.04
