@@ -28,7 +28,9 @@ cargo xtask check
 
 That is `cargo fmt --check`, `cargo clippy` with warnings as errors, and
 `cargo test`. CI also runs `cargo deny` for licences and known
-vulnerabilities in dependencies.
+vulnerabilities in dependencies, and the end-to-end session test. Run that
+one with `cargo xtask e2e` when you change the compositor, the lock screen
+or anything else that runs in the session.
 
 ## What we expect in a change
 
