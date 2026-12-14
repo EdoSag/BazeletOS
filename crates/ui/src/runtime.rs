@@ -23,9 +23,13 @@
 //! [`Kind::Keyboard`]: it is the input method, shown along the bottom edge
 //! only while a text field wants text, and what it types goes to that field.
 //!
-//! Limits, to be lifted as later milestones need them: one output, the
+//! A screen is drawn only when something changed it, and then only the
+//! parts that changed are drawn again and sent to the compositor (issue
+//! #11).
+//!
+//! Limits, to be lifted as later milestones need them: one output, and the
 //! keyboard cannot delete around the cursor (the toolkit does not report
-//! the text there), and every frame is drawn in full.
+//! the text there).
 
 use std::{borrow::Cow, os::fd::OwnedFd, time::Duration};
 
@@ -39,6 +43,7 @@ use iced_core::{
 use iced_runtime::{UserInterface, user_interface::Cache};
 
 use crate::{
+    canvas::Canvas,
     fingers::Fingers,
     input_method::InputMethodState,
     keys::{self, Press},
@@ -691,6 +696,11 @@ struct View {
     dirty: bool,
     /// A frame was shown and the compositor has not yet asked for the next.
     waiting_for_frame: bool,
+    /// The last frame's pixels.
+    canvas: Canvas,
+    /// The compositor sent a configure since the last commit. A commit
+    /// applies it, so the next frame is sent even if nothing changed.
+    configured: bool,
 }
 
 impl View {
@@ -707,6 +717,8 @@ impl View {
             pressed: false,
             dirty: false,
             waiting_for_frame: false,
+            canvas: Canvas::new(),
+            configured: false,
         }
     }
 
@@ -719,9 +731,10 @@ impl View {
     }
 
     fn resize(&mut self, size: (u32, u32)) {
+        self.configured = true;
+        self.dirty = true;
         if size.0 > 0 && size.1 > 0 {
             self.size = size;
-            self.dirty = true;
         }
     }
 }
@@ -962,27 +975,45 @@ impl<P: Program + 'static> Runtime<P> {
             &mut self.renderer,
         );
         view.input_method = draw(&mut interface, &mut self.renderer, &self.theme, view.cursor);
+        // Drawn while the interface is alive: the renderer only points at
+        // the laid out text, which the interface owns.
+        let changed = view.canvas.draw(
+            &mut self.renderer,
+            view.size,
+            view.scale,
+            self.theme.base().background_color,
+        );
         view.cache = interface.into_cache();
-        let rgba = screenshot(&mut self.renderer, &self.theme, view.size, view.scale);
+        view.dirty = false;
+        if changed.is_empty() && !view.configured {
+            // Nothing on screen changed, so nothing is sent.
+            return Ok(());
+        }
+        view.configured = false;
 
         let width = (view.size.0 * view.scale) as i32;
         let height = (view.size.1 * view.scale) as i32;
-        let (buffer, canvas) =
+        let (buffer, pixels) =
             self.pool
                 .create_buffer(width, height, width * 4, wl_shm::Format::Argb8888)?;
-        // The renderer gives RGBA bytes; the buffer wants BGRA.
-        for (target, source) in canvas.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
-            target.copy_from_slice(&[source[2], source[1], source[0], source[3]]);
-        }
+        // The canvas keeps the whole frame in the buffer's byte order.
+        pixels.copy_from_slice(view.canvas.pixels());
 
         let surface = view.surface();
         surface.set_buffer_scale(view.scale as i32);
-        surface.damage_buffer(0, 0, width, height);
+        // The compositor redraws only what changed too.
+        for rectangle in changed {
+            surface.damage_buffer(
+                rectangle.x as i32,
+                rectangle.y as i32,
+                rectangle.width as i32,
+                rectangle.height as i32,
+            );
+        }
         surface.frame(qh, FrameCallbackData(surface.clone()));
         buffer.attach_to(surface)?;
         surface.commit();
 
-        view.dirty = false;
         view.waiting_for_frame = true;
         Ok(())
     }
