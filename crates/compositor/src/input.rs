@@ -35,6 +35,8 @@ fn keep_inside(point: Point<f64, Logical>, area: Rectangle<f64, Logical>) -> Poi
 impl State {
     /// Handles one input event from the backend.
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        // The cursor may move, and the screen backend draws it.
+        self.queue_redraw();
         match event {
             InputEvent::Keyboard { event } => self.on_key::<I>(event),
             InputEvent::PointerMotionAbsolute { event } => {

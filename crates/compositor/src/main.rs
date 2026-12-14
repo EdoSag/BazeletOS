@@ -142,6 +142,8 @@ impl Loop {
         if !self.child(role).is_current(generation) {
             return;
         }
+        // The shell's requests show, hide or close apps, and lock.
+        self.state.queue_redraw();
         match role {
             Role::LockScreen => {
                 let Some(request) = Request::decode(line) else {
@@ -214,6 +216,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     handle.insert_source(
         Generic::new(poll_fd, Interest::READ, Mode::Level),
         |_, _, data| {
+            // Everything on screen comes from clients, so whatever they
+            // sent may change it: a new frame, a window that opens or
+            // closes, a client that went away.
+            data.state.queue_redraw();
             data.display
                 .dispatch_clients(&mut data.state)
                 .map(|_| PostAction::Continue)

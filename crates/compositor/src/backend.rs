@@ -1,8 +1,11 @@
 //! The window backend: the compositor runs as a window on a desktop.
 //!
 //! This is how the system is developed and tested before it runs on a phone.
+//!
+//! A frame is drawn only when something asked for one (see
+//! `State::queue_redraw`) or the desktop needs the window drawn again.
 
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use smithay::{
     backend::{
@@ -16,7 +19,7 @@ use smithay::{
     desktop::{layer_map_for_output, space::render_output, utils::send_frames_surface_tree},
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
-        calloop::LoopHandle,
+        calloop::{LoopHandle, ping::make_ping},
         winit::{dpi::LogicalSize, window::Window as HostWindow},
     },
     utils::{Rectangle, Transform},
@@ -35,7 +38,7 @@ pub fn init(
     handle: &LoopHandle<'static, Loop>,
     state: &mut State,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut backend, events) = winit::init_from_attributes::<GlesRenderer>(
+    let (backend, events) = winit::init_from_attributes::<GlesRenderer>(
         HostWindow::default_attributes()
             .with_inner_size(LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1))
             .with_title(branding::PRODUCT_NAME),
@@ -68,8 +71,22 @@ pub fn init(
     state.winit_touch = true;
 
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
+    let backend = Rc::new(RefCell::new(backend));
+
+    // Something changed: ask the desktop for a chance to draw. It answers
+    // with a `Redraw` event.
+    let (ping, wake_up) = make_ping()?;
+    {
+        let backend = backend.clone();
+        handle.insert_source(wake_up, move |(), _, _| {
+            backend.borrow().window().request_redraw();
+        })?;
+    }
+    state.redraw = Some(ping);
+    state.queue_redraw();
 
     handle.insert_source(events, move |event, _, data| {
+        let mut backend = backend.borrow_mut();
         let state = &mut data.state;
         match event {
             WinitEvent::Resized { size, .. } => {
@@ -112,8 +129,6 @@ pub fn init(
                 state.popups.cleanup();
                 layer_map_for_output(&output).cleanup();
                 let _ = state.display_handle.flush_clients();
-
-                backend.window().request_redraw();
             }
             WinitEvent::CloseRequested => state.loop_signal.stop(),
             _ => {}
