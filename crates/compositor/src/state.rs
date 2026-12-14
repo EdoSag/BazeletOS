@@ -11,7 +11,7 @@ use smithay::{
     input::{Seat, SeatState},
     output::Output,
     reexports::{
-        calloop::LoopSignal,
+        calloop::{LoopSignal, ping::Ping},
         wayland_protocols::{
             ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
             xdg::shell::server::xdg_toplevel,
@@ -102,6 +102,9 @@ pub struct State {
     /// Where the mouse is, once a mouse has moved. The screen backend
     /// draws a cursor there, because no desktop under it does.
     pub cursor: Option<Point<f64, Logical>>,
+    /// Wakes the backend to draw a frame. The backend sets it; until then
+    /// asking for a frame does nothing.
+    pub redraw: Option<Ping>,
 }
 
 /// What rights a client's connection has.
@@ -267,6 +270,17 @@ impl State {
             mouse_as_finger: mouse_as_finger.then(MouseAsFinger::default),
             winit_touch: false,
             cursor: None,
+            redraw: None,
+        }
+    }
+
+    /// Asks the backend for a frame, because something on screen may have
+    /// changed. Nothing is drawn while nothing asks, so an idle screen
+    /// costs nothing (issue #11). Asking several times before the frame is
+    /// drawn gives one frame.
+    pub fn queue_redraw(&self) {
+        if let Some(redraw) = &self.redraw {
+            redraw.ping();
         }
     }
 
@@ -309,6 +323,7 @@ impl State {
 
     /// Re-applies sizes after the output changed size.
     pub fn output_resized(&mut self) {
+        self.queue_redraw();
         let Some(output) = self.output() else { return };
         layer_map_for_output(&output).arrange();
         self.refit_apps();

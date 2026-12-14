@@ -23,11 +23,19 @@
 //! [`Kind::Keyboard`]: it is the input method, shown along the bottom edge
 //! only while a text field wants text, and what it types goes to that field.
 //!
-//! Limits, to be lifted as later milestones need them: one output, the
+//! A screen is drawn only when something changed it, and then only the
+//! parts that changed are drawn again and sent to the compositor (issue
+//! #11).
+//!
+//! Limits, to be lifted as later milestones need them: one output, and the
 //! keyboard cannot delete around the cursor (the toolkit does not report
-//! the text there), and every frame is drawn in full.
+//! the text there).
 
-use std::{borrow::Cow, os::fd::OwnedFd, time::Duration};
+use std::{
+    borrow::Cow,
+    os::fd::OwnedFd,
+    time::{Duration, SystemTime},
+};
 
 use iced_core::{
     Color, Event, Font, Pixels, Point, Size, clipboard, mouse,
@@ -39,6 +47,7 @@ use iced_core::{
 use iced_runtime::{UserInterface, user_interface::Cache};
 
 use crate::{
+    canvas::Canvas,
     fingers::Fingers,
     input_method::InputMethodState,
     keys::{self, Press},
@@ -482,7 +491,7 @@ pub struct Config {
     /// The window title.
     pub title: String,
     /// How often to call [`Program::tick`].
-    pub tick: Option<Duration>,
+    pub tick: Option<Tick>,
     /// A file to watch, such as a control socket. [`Program::readable`] is
     /// called when it has something to read.
     pub watch: Option<OwnedFd>,
@@ -490,6 +499,42 @@ pub struct Config {
     /// to when it has news. [`Program::woken`] is called when it has
     /// something to read.
     pub wake: Option<OwnedFd>,
+}
+
+/// When to call [`Program::tick`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tick {
+    /// After every interval of this length.
+    Every(Duration),
+    /// Just after the clock turns to a new minute, for a clock that shows
+    /// hours and minutes. The program wakes once a minute, not once a
+    /// second.
+    EachMinute,
+}
+
+impl Tick {
+    /// How long to wait for the next tick, `since_epoch` being the wall
+    /// clock time now.
+    fn wait(self, since_epoch: Duration) -> Duration {
+        match self {
+            Self::Every(interval) => interval,
+            Self::EachMinute => {
+                const MINUTE: u128 = 60_000;
+                // Wakes a little after the minute starts, never before it,
+                // so the new minute is what the clock reads.
+                const LATE: u64 = 20;
+                let into = (since_epoch.as_millis() % MINUTE) as u64;
+                Duration::from_millis(MINUTE as u64 - into + LATE)
+            }
+        }
+    }
+}
+
+/// The wall clock, as time since the Unix epoch.
+fn since_epoch() -> Duration {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
 }
 
 /// Why a program could not run.
@@ -644,13 +689,13 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
             },
         )?;
     }
-    if let Some(interval) = config.tick {
+    if let Some(tick) = config.tick {
         event_loop.handle().insert_source(
-            Timer::from_duration(interval),
+            Timer::from_duration(tick.wait(since_epoch())),
             move |_, _, runtime| {
                 runtime.program.tick();
                 runtime.mark_all_dirty();
-                TimeoutAction::ToDuration(interval)
+                TimeoutAction::ToDuration(tick.wait(since_epoch()))
             },
         )?;
     }
@@ -691,6 +736,11 @@ struct View {
     dirty: bool,
     /// A frame was shown and the compositor has not yet asked for the next.
     waiting_for_frame: bool,
+    /// The last frame's pixels.
+    canvas: Canvas,
+    /// The compositor sent a configure since the last commit. A commit
+    /// applies it, so the next frame is sent even if nothing changed.
+    configured: bool,
 }
 
 impl View {
@@ -707,6 +757,8 @@ impl View {
             pressed: false,
             dirty: false,
             waiting_for_frame: false,
+            canvas: Canvas::new(),
+            configured: false,
         }
     }
 
@@ -719,9 +771,10 @@ impl View {
     }
 
     fn resize(&mut self, size: (u32, u32)) {
+        self.configured = true;
+        self.dirty = true;
         if size.0 > 0 && size.1 > 0 {
             self.size = size;
-            self.dirty = true;
         }
     }
 }
@@ -962,27 +1015,45 @@ impl<P: Program + 'static> Runtime<P> {
             &mut self.renderer,
         );
         view.input_method = draw(&mut interface, &mut self.renderer, &self.theme, view.cursor);
+        // Drawn while the interface is alive: the renderer only points at
+        // the laid out text, which the interface owns.
+        let changed = view.canvas.draw(
+            &mut self.renderer,
+            view.size,
+            view.scale,
+            self.theme.base().background_color,
+        );
         view.cache = interface.into_cache();
-        let rgba = screenshot(&mut self.renderer, &self.theme, view.size, view.scale);
+        view.dirty = false;
+        if changed.is_empty() && !view.configured {
+            // Nothing on screen changed, so nothing is sent.
+            return Ok(());
+        }
+        view.configured = false;
 
         let width = (view.size.0 * view.scale) as i32;
         let height = (view.size.1 * view.scale) as i32;
-        let (buffer, canvas) =
+        let (buffer, pixels) =
             self.pool
                 .create_buffer(width, height, width * 4, wl_shm::Format::Argb8888)?;
-        // The renderer gives RGBA bytes; the buffer wants BGRA.
-        for (target, source) in canvas.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
-            target.copy_from_slice(&[source[2], source[1], source[0], source[3]]);
-        }
+        // The canvas keeps the whole frame in the buffer's byte order.
+        pixels.copy_from_slice(view.canvas.pixels());
 
         let surface = view.surface();
         surface.set_buffer_scale(view.scale as i32);
-        surface.damage_buffer(0, 0, width, height);
+        // The compositor redraws only what changed too.
+        for rectangle in changed {
+            surface.damage_buffer(
+                rectangle.x as i32,
+                rectangle.y as i32,
+                rectangle.width as i32,
+                rectangle.height as i32,
+            );
+        }
         surface.frame(qh, FrameCallbackData(surface.clone()));
         buffer.attach_to(surface)?;
         surface.commit();
 
-        view.dirty = false;
         view.waiting_for_frame = true;
         Ok(())
     }
@@ -1904,6 +1975,23 @@ mod tests {
         let input = [key(30, Keysym::a, "a")];
         let messages = feed(&mut renderer, one_field(""), SIZE, &input);
         assert!(messages.is_empty(), "{messages:?}");
+    }
+
+    #[test]
+    fn a_minute_tick_wakes_just_after_the_next_minute() {
+        use super::Tick;
+        use std::time::Duration;
+
+        let at = |seconds: u64, millis: u64| Duration::from_millis(seconds * 1000 + millis);
+        // 12:00:00.000 to 12:00:59.999 all wake just after 12:01.
+        let noon = 12 * 60 * 60;
+        assert_eq!(Tick::EachMinute.wait(at(noon, 0)), at(60, 20));
+        assert_eq!(Tick::EachMinute.wait(at(noon + 45, 500)), at(14, 520));
+        assert_eq!(Tick::EachMinute.wait(at(noon + 59, 999)), at(0, 21));
+        assert_eq!(
+            Tick::Every(Duration::from_secs(1)).wait(at(noon + 45, 500)),
+            Duration::from_secs(1)
+        );
     }
 
     #[test]

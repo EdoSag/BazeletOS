@@ -20,6 +20,10 @@ iced_renderer = { version = "0.14.0", default-features = false, features = ["tin
 # The renderer always builds its window backend; only Wayland is wanted.
 iced_tiny_skia = { version = "0.14.1", default-features = false, features = ["wayland"] }
 iced_widget = "0.14.2"
+# The pixel buffer the toolkit's renderer draws into. Already used by
+# iced_tiny_skia; named here so a surface can keep its last frame and
+# redraw only what changed. BSD-3-Clause.
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std"] }
 unicode-segmentation = "1"
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
 wayland-client = "0.31"

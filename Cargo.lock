@@ -3068,6 +3068,7 @@ dependencies = [
  "iced_tiny_skia",
  "iced_widget",
  "smithay-client-toolkit 0.21.1",
+ "tiny-skia",
  "unicode-segmentation",
  "wayland-client",
  "wayland-protocols",

@@ -21,13 +21,12 @@ use std::{
     path::Path,
     process::{Child, ExitCode},
     sync::mpsc::{Receiver, channel},
-    time::Duration,
 };
 
 use control::{AppEntry, Lines, ShellNotice};
 use i18n::Locale;
 use services::{Bus, client::Status};
-use ui::runtime::{Action, Config, Element, Kind, Program, Role};
+use ui::runtime::{Action, Config, Element, Kind, Program, Role, Tick};
 
 use crate::model::{Clock, Effect, Message, Model};
 
@@ -159,6 +158,8 @@ impl Program for Shell {
                     Some(ShellNotice::App(entry)) => self.incoming.push(entry),
                     Some(ShellNotice::End) => {
                         self.model.set_open(std::mem::take(&mut self.incoming));
+                        // An app that closed is no longer in the list.
+                        self.reap();
                     }
                     None => eprintln!("ignored a line that is not a notice"),
                 },
@@ -184,7 +185,13 @@ impl Program for Shell {
 
     fn tick(&mut self) {
         self.model.clock = now();
-        // Collect apps that exited, so they do not linger as zombies.
+        self.reap();
+    }
+}
+
+impl Shell {
+    /// Collects apps that exited, so they do not linger as zombies.
+    fn reap(&mut self) {
         self.children
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
     }
@@ -225,7 +232,7 @@ fn main() -> ExitCode {
         kind: Kind::Home,
         app_id: branding::Component::Shell.app_id(),
         title: branding::PRODUCT_NAME.to_owned(),
-        tick: Some(Duration::from_secs(1)),
+        tick: Some(Tick::EachMinute),
         watch,
         wake,
     };

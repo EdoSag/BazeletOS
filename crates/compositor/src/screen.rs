@@ -10,6 +10,10 @@
 //! its preferred mode. Not handled yet: screens plugged in or removed while
 //! running, more than one screen, rotation, scaling, and buffers shared with
 //! apps without a copy (linux-dmabuf).
+//!
+//! A frame is drawn only when something asked for one (see
+//! `State::queue_redraw`), so an idle phone does no drawing and the event
+//! loop sleeps.
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
@@ -43,6 +47,7 @@ use smithay::{
     reexports::{
         calloop::{
             LoopHandle,
+            ping::make_ping,
             timer::{TimeoutAction, Timer},
         },
         drm::control::{Device as _, ModeTypeFlags, connector, crtc},
@@ -57,8 +62,11 @@ use crate::{Loop, backend::send_frame_callbacks, state::State};
 /// What is shown where nothing is drawn, and while the session is locked
 /// without a lock screen.
 const BACKGROUND: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-/// How long to wait before looking again when nothing on screen changed.
-const IDLE_REDRAW: Duration = Duration::from_millis(16);
+/// After a frame that changed nothing, how long clients wait for their
+/// frame callbacks: about one refresh of the screen. Without the wait, a
+/// client that asks for frames and draws nothing would make the compositor
+/// spin.
+const EMPTY_FRAME: Duration = Duration::from_millis(16);
 /// The mouse cursor: a white square with a black edge, in pixels.
 const CURSOR_SIZE: i32 = 10;
 const CURSOR_EDGE: i32 = 2;
@@ -89,6 +97,11 @@ struct Screen {
     output: Output,
     /// A frame was handed to the screen and is not shown yet.
     waiting_for_flip: bool,
+    /// Something asked for a frame while one was on its way.
+    redraw_pending: bool,
+    /// Clients get their frame callbacks soon, after a frame that changed
+    /// nothing.
+    callbacks_due: bool,
     /// The two squares the cursor is made of.
     cursor_ids: (Id, Id),
 }
@@ -192,28 +205,36 @@ pub fn init(
         renderer,
         output,
         waiting_for_flip: false,
+        redraw_pending: false,
+        callbacks_due: false,
         cursor_ids: (Id::new(), Id::new()),
     }));
 
     {
-        let screen = screen.clone();
+        let screen_for_vblank = screen.clone();
+        let handle_for_vblank = handle.clone();
         handle.insert_source(device_events, move |event, _, data| match event {
             DrmEvent::VBlank(_) => {
-                let mut screen = screen.borrow_mut();
+                let mut screen = screen_for_vblank.borrow_mut();
                 screen.waiting_for_flip = false;
                 if let Err(error) = screen.compositor.frame_submitted() {
                     tracing::warn!(%error, "the screen did not confirm a frame");
                 }
                 screen.frame_shown(&mut data.state);
-                screen.redraw(&mut data.state);
+                let pending = std::mem::take(&mut screen.redraw_pending);
+                drop(screen);
+                if pending {
+                    redraw(&screen_for_vblank, &handle_for_vblank, &mut data.state);
+                }
             }
             DrmEvent::Error(error) => tracing::warn!(%error, "the screen reported an error"),
         })?;
     }
     {
-        let screen = screen.clone();
+        let screen_rc = screen.clone();
+        let handle_for_session = handle.clone();
         handle.insert_source(session_events, move |event, _, data| {
-            let mut screen = screen.borrow_mut();
+            let mut screen = screen_rc.borrow_mut();
             match event {
                 // Another session took the screen, or the device sleeps.
                 SessionEvent::PauseSession => {
@@ -229,19 +250,60 @@ pub fn init(
                         tracing::warn!(%error, "the screen did not come back");
                     }
                     screen.compositor.reset_buffers();
-                    screen.redraw(&mut data.state);
+                    drop(screen);
+                    redraw(&screen_rc, &handle_for_session, &mut data.state);
                 }
             }
         })?;
     }
 
-    // Draws the first frame once the event loop runs, then looks again
-    // whenever no frame is on its way to the screen.
-    handle.insert_source(Timer::immediate(), move |_, _, data| {
-        screen.borrow_mut().redraw(&mut data.state);
-        TimeoutAction::ToDuration(IDLE_REDRAW)
-    })?;
+    // Draws whenever something asked for a frame, starting with the first.
+    let (ping, wake_up) = make_ping()?;
+    {
+        let handle_for_ping = handle.clone();
+        handle.insert_source(wake_up, move |(), _, data| {
+            redraw(&screen, &handle_for_ping, &mut data.state);
+        })?;
+    }
+    state.redraw = Some(ping);
+    state.queue_redraw();
     Ok(())
+}
+
+/// Draws a frame and hands it to the screen.
+///
+/// If a frame is still on its way, the new one waits for it. If nothing
+/// changed, clients get their frame callbacks a little later instead.
+fn redraw(screen: &Rc<RefCell<Screen>>, handle: &LoopHandle<'static, Loop>, state: &mut State) {
+    let mut this = screen.borrow_mut();
+    if this.draw(state) != Drawn::Nothing || this.callbacks_due {
+        return;
+    }
+    this.callbacks_due = true;
+    drop(this);
+    let later = screen.clone();
+    let inserted = handle.insert_source(Timer::from_duration(EMPTY_FRAME), move |_, _, data| {
+        let mut screen = later.borrow_mut();
+        screen.callbacks_due = false;
+        screen.frame_shown(&mut data.state);
+        TimeoutAction::Drop
+    });
+    if inserted.is_err() {
+        let mut this = screen.borrow_mut();
+        this.callbacks_due = false;
+        this.frame_shown(state);
+    }
+}
+
+/// What came of an attempt to draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drawn {
+    /// A frame is on its way to the screen.
+    Shown,
+    /// The screen could not take a frame now; it is drawn later.
+    Later,
+    /// Nothing on screen changed.
+    Nothing,
 }
 
 /// The graphics card to use: the one the seat booted with, else any.
@@ -301,10 +363,17 @@ fn pick_screen(
 
 impl Screen {
     /// Draws a frame and hands it to the screen, unless one is still on
-    /// its way or the screen is not ours right now.
-    fn redraw(&mut self, state: &mut State) {
-        if self.waiting_for_flip || !self.session.is_active() {
-            return;
+    /// its way or the screen is not ours right now. Only the parts that
+    /// changed are drawn.
+    fn draw(&mut self, state: &mut State) -> Drawn {
+        if self.waiting_for_flip {
+            // Drawn once the frame on its way is shown.
+            self.redraw_pending = true;
+            return Drawn::Later;
+        }
+        if !self.session.is_active() {
+            // Drawn in full when the screen comes back.
+            return Drawn::Later;
         }
         state.check_lock_holder();
 
@@ -331,10 +400,9 @@ impl Screen {
 
         if shown {
             self.waiting_for_flip = true;
+            Drawn::Shown
         } else {
-            // Nothing new on screen. Clients still get their frame
-            // callbacks, so that they can draw when they have something.
-            self.frame_shown(state);
+            Drawn::Nothing
         }
     }
 
