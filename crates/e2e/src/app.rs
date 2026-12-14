@@ -7,6 +7,7 @@
 //! reached it and which protocols it could see.
 
 use std::{
+    net::Shutdown,
     os::unix::net::UnixStream,
     path::Path,
     sync::{
@@ -85,6 +86,9 @@ pub struct App {
     seen: Arc<Mutex<Seen>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// The app's end of its connection, kept to shut it down, which wakes
+    /// the app's thread even while it waits on a compositor that hangs.
+    connection: UnixStream,
 }
 
 impl App {
@@ -93,6 +97,7 @@ impl App {
     pub fn open(socket: &Path, title: &str) -> Result<Self, String> {
         let stream = UnixStream::connect(socket)
             .map_err(|e| format!("cannot connect to {}: {e}", socket.display()))?;
+        let connection = stream.try_clone().map_err(|e| e.to_string())?;
         let seen = Arc::new(Mutex::new(Seen::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -107,6 +112,7 @@ impl App {
             seen,
             stop,
             thread: Some(thread),
+            connection,
         })
     }
 
@@ -122,6 +128,7 @@ impl App {
 
     fn stop_now(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        let _ = self.connection.shutdown(Shutdown::Both);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -464,3 +471,29 @@ impl ProvidesRegistryState for TestApp {
 
 delegate_registry!(TestApp);
 delegate_dispatch2!(TestApp);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    /// A compositor that takes the connection and never answers must not
+    /// keep the test from ending.
+    #[test]
+    fn an_app_waiting_on_a_silent_compositor_can_be_closed() {
+        let folder = std::env::temp_dir().join(format!("e2e-app-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("silent");
+        let _listener = UnixListener::bind(&path).unwrap();
+        let app = App::open(&path, "silent").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            app.close();
+            let _ = done.send(());
+        });
+        let closed = finished.recv_timeout(Duration::from_secs(5)).is_ok();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(closed, "closing the app hung");
+    }
+}
