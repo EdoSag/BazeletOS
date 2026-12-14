@@ -61,6 +61,7 @@ Then:
 cargo xtask run        # start the session in a window
 cargo xtask run --touch  # the same, with the mouse acting as a finger
 cargo xtask check      # fmt, clippy and tests, the same checks CI runs
+cargo xtask e2e        # the end-to-end session test, on a virtual screen
 cargo xtask reset-pin  # forget the PIN, so the next run asks for a new one
 ```
 
@@ -86,6 +87,15 @@ NetworkManager, so a computer with no battery shows none, and without a
 session bus the status bar shows the clock alone. How they work is in
 [ADR 0011](docs/adr/0011-status-services-on-d-bus.md). The tests also need
 the `dbus-daemon` program, which a desktop already has.
+
+`cargo xtask e2e` starts the whole session on its own virtual X server
+(Xvfb) and drives it like a person: it checks that the session starts
+locked, that an app stays hidden and gets no input while locked, that apps
+cannot see the lock and home screen protocols, that the lock screen mirrors
+in Hebrew, that a crashed lock screen or shell leaves the session locked,
+and that unlocking, typing and closing an app work. It needs `xvfb` and,
+on Debian and Ubuntu, `libxkbcommon-x11-0`. CI runs it on every pull
+request. Pictures of each step are saved in `target/e2e`.
 
 With `--touch`, apps see a touch screen and no mouse: hold the left button
 to put a finger down, move to drag, release to lift it. Use it to check that
