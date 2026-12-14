@@ -17,7 +17,7 @@ use std::{
 
 use control::{Lines, Reply};
 use i18n::Locale;
-use ui::runtime::{Action, Config, Element, Key, Kind, Program, Role};
+use ui::runtime::{Action, Config, Element, Key, Kind, Program, Role, Tick};
 
 use crate::model::{Clock, Effect, Message, Model};
 
@@ -135,7 +135,7 @@ fn main() -> ExitCode {
         kind: Kind::Lock,
         app_id: name.clone(),
         title: branding::PRODUCT_NAME.to_owned(),
-        tick: Some(Duration::from_secs(1)),
+        tick: Some(Tick::Every(Duration::from_secs(1))),
         watch: Some(watch),
         wake: None,
     };

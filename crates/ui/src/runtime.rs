@@ -31,7 +31,11 @@
 //! keyboard cannot delete around the cursor (the toolkit does not report
 //! the text there).
 
-use std::{borrow::Cow, os::fd::OwnedFd, time::Duration};
+use std::{
+    borrow::Cow,
+    os::fd::OwnedFd,
+    time::{Duration, SystemTime},
+};
 
 use iced_core::{
     Color, Event, Font, Pixels, Point, Size, clipboard, mouse,
@@ -487,7 +491,7 @@ pub struct Config {
     /// The window title.
     pub title: String,
     /// How often to call [`Program::tick`].
-    pub tick: Option<Duration>,
+    pub tick: Option<Tick>,
     /// A file to watch, such as a control socket. [`Program::readable`] is
     /// called when it has something to read.
     pub watch: Option<OwnedFd>,
@@ -495,6 +499,42 @@ pub struct Config {
     /// to when it has news. [`Program::woken`] is called when it has
     /// something to read.
     pub wake: Option<OwnedFd>,
+}
+
+/// When to call [`Program::tick`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tick {
+    /// After every interval of this length.
+    Every(Duration),
+    /// Just after the clock turns to a new minute, for a clock that shows
+    /// hours and minutes. The program wakes once a minute, not once a
+    /// second.
+    EachMinute,
+}
+
+impl Tick {
+    /// How long to wait for the next tick, `since_epoch` being the wall
+    /// clock time now.
+    fn wait(self, since_epoch: Duration) -> Duration {
+        match self {
+            Self::Every(interval) => interval,
+            Self::EachMinute => {
+                const MINUTE: u128 = 60_000;
+                // Wakes a little after the minute starts, never before it,
+                // so the new minute is what the clock reads.
+                const LATE: u64 = 20;
+                let into = (since_epoch.as_millis() % MINUTE) as u64;
+                Duration::from_millis(MINUTE as u64 - into + LATE)
+            }
+        }
+    }
+}
+
+/// The wall clock, as time since the Unix epoch.
+fn since_epoch() -> Duration {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
 }
 
 /// Why a program could not run.
@@ -649,13 +689,13 @@ pub fn run<P: Program + 'static>(program: P, config: Config) -> Result<(), Error
             },
         )?;
     }
-    if let Some(interval) = config.tick {
+    if let Some(tick) = config.tick {
         event_loop.handle().insert_source(
-            Timer::from_duration(interval),
+            Timer::from_duration(tick.wait(since_epoch())),
             move |_, _, runtime| {
                 runtime.program.tick();
                 runtime.mark_all_dirty();
-                TimeoutAction::ToDuration(interval)
+                TimeoutAction::ToDuration(tick.wait(since_epoch()))
             },
         )?;
     }
@@ -1935,6 +1975,23 @@ mod tests {
         let input = [key(30, Keysym::a, "a")];
         let messages = feed(&mut renderer, one_field(""), SIZE, &input);
         assert!(messages.is_empty(), "{messages:?}");
+    }
+
+    #[test]
+    fn a_minute_tick_wakes_just_after_the_next_minute() {
+        use super::Tick;
+        use std::time::Duration;
+
+        let at = |seconds: u64, millis: u64| Duration::from_millis(seconds * 1000 + millis);
+        // 12:00:00.000 to 12:00:59.999 all wake just after 12:01.
+        let noon = 12 * 60 * 60;
+        assert_eq!(Tick::EachMinute.wait(at(noon, 0)), at(60, 20));
+        assert_eq!(Tick::EachMinute.wait(at(noon + 45, 500)), at(14, 520));
+        assert_eq!(Tick::EachMinute.wait(at(noon + 59, 999)), at(0, 21));
+        assert_eq!(
+            Tick::Every(Duration::from_secs(1)).wait(at(noon + 45, 500)),
+            Duration::from_secs(1)
+        );
     }
 
     #[test]
