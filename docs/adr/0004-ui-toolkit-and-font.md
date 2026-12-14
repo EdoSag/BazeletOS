@@ -58,8 +58,16 @@ Use iced for layout, widgets, text and drawing, and our own small runtime
 - We depend on iced's lower-level crates (`iced_core`, `iced_runtime`,
   `iced_widget`, `iced_tiny_skia`) instead of the `iced` crate. Their API
   may change between releases with less notice.
-- Known defect from the rendering test, still open: a Hebrew line that
-  contains an isolated phone number did not wrap.
+- Known defect from the rendering test: a Hebrew line that contains an
+  isolated phone number did not wrap.
+  (Update, issue #13: the cause was in cosmic-text 0.15, the text layout
+  library under iced. The first word of a number or an English word was put
+  on a full line instead of starting a new one, so any Hebrew line with one
+  could run past its container. We use a copy of cosmic-text 0.15 with a
+  two-line fix, in `vendor/cosmic-text`, until iced moves to cosmic-text
+  0.18 or later, which no longer has the defect. Rendering tests in
+  `crates/ui/src/wrapping_tests.rs` cover numbers inside Hebrew,
+  mixed-direction text and words too long for a line.)
 - The font choice is easy to change: two files and one constant.
 - If iced turns out not to fit, the screens and the runtime are the parts
   to replace; `i18n` and the direction rules in `ui` do not depend on it.

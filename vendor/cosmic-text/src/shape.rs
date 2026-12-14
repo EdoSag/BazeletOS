@@ -1322,7 +1322,10 @@ impl ShapeLine {
                             // Wrap::Word, Wrap::WordOrGlyph
 
                             // If we had a previous range, commit that line before the next word.
-                            if word_range_width > 0. {
+                            // BazeletOS: also commit when an earlier span (text in the
+                            // other direction) left words on this line. Without it, a
+                            // word that starts a span is added to a full line.
+                            if word_range_width > 0. || !current_visual_line.ranges.is_empty() {
                                 // Current word causing a wrap is not whitespace, so we ignore the
                                 // previous word if it's a whitespace
                                 let trailing_blank = span
@@ -1446,7 +1449,10 @@ impl ShapeLine {
                             // Wrap::Word, Wrap::WordOrGlyph
 
                             // If we had a previous range, commit that line before the next word.
-                            if word_range_width > 0. {
+                            // BazeletOS: also commit when an earlier span (text in the
+                            // other direction) left words on this line. Without it, a
+                            // word that starts a span is added to a full line.
+                            if word_range_width > 0. || !current_visual_line.ranges.is_empty() {
                                 // Current word causing a wrap is not whitespace, so we ignore the
                                 // previous word if it's a whitespace.
                                 let trailing_blank = i > 0 && span.words[i - 1].blank;
