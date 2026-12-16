@@ -19,6 +19,8 @@ pub mod runtime;
 pub mod text_field;
 mod text_input;
 pub mod widget;
+#[cfg(test)]
+mod wrapping_tests;
 
 pub use i18n::Direction;
 pub use runtime::{Element, Renderer, Theme};

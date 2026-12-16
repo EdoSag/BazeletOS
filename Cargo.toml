@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# Copies of other projects' crates, with local fixes. Not linted or
+# formatted as ours. See each one's BAZELETOS.md.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.0.0"
@@ -18,6 +21,11 @@ i18n = { path = "crates/i18n" }
 services = { path = "crates/services" }
 ui = { path = "crates/ui" }
 zbus = "6.6.0"
+
+# A Hebrew line with a number in it overflowed its container: issue #13 and
+# vendor/cosmic-text/BAZELETOS.md.
+[patch.crates-io]
+cosmic-text = { path = "vendor/cosmic-text" }
 
 [workspace.lints.rust]
 # `unsafe` needs a reason. Allow it on the smallest item that needs it,
