@@ -21,3 +21,4 @@ Copy [`template.md`](template.md) to start a new record.
 | [0010](0010-own-text-field.md) | A text field of our own, for right-to-left text | Accepted |
 | [0011](0011-status-services-on-d-bus.md) | Power and network status as our first D-Bus services | Accepted |
 | [0012](0012-real-screen-and-nura-packages.md) | Run on a real screen, packaged as a layer on Nura | Proposed |
+| [0013](0013-translation-file-format.md) | Translation files in Fluent | Proposed |
