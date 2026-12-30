@@ -1,12 +1,23 @@
 //! The system's own interface strings, in every supported language.
 //!
-//! The strings are compiled in for now. A translation file format is an
-//! on-disk format and will be chosen in an ADR before translators need it.
+//! The strings are kept in Fluent files, one per language, under
+//! `crates/i18n/locales/`, and compiled in. See
+//! `docs/adr/0013-translation-file-format.md`.
 //!
-//! `{name}` stands for the product name, which the caller passes in, so the
+//! `$name` stands for the product name, which the caller passes in, so the
 //! name itself is spelled only in the `branding` crate.
 
+use std::sync::LazyLock;
+
+use fluent_bundle::concurrent::FluentBundle;
+use fluent_bundle::{FluentArgs, FluentResource};
+
 use crate::Locale;
+
+/// The English text, the source language.
+const ENGLISH: &str = include_str!("../locales/en/bazeletos.ftl");
+/// The Hebrew text.
+const HEBREW: &str = include_str!("../locales/he/bazeletos.ftl");
 
 /// A piece of interface text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -121,98 +132,142 @@ impl Text {
         Self::NoNetwork,
         Self::NoInternet,
     ];
-}
 
-/// The text in the given language.
-#[must_use]
-pub const fn tr(locale: Locale, text: Text) -> &'static str {
-    match locale {
-        Locale::En => match text {
-            Text::EnterPin => "Enter your PIN",
-            Text::ChoosePin => "Choose a PIN of at least 6 digits",
-            Text::ConfirmPin => "Enter the new PIN again",
-            Text::PinsDiffer => "The two PINs were different. Start again.",
-            Text::PinTooShort => "A PIN needs at least 6 digits",
-            Text::WrongPin => "Wrong PIN",
-            Text::TryAgainIn => "Try again in {time}",
-            Text::Checking => "Checking…",
-            Text::PinDamaged => "The saved PIN cannot be read. The device stays locked.",
-            Text::TryAgain => "Something went wrong. Try again.",
-            Text::Confirm => "OK",
-            Text::Delete => "Delete",
-            Text::DesktopLockNote => "Development build. On a desktop this lock only demonstrates.",
-            Text::Apps => "Apps",
-            Text::Lock => "Lock",
-            Text::About => "About",
-            Text::Terminal => "Terminal",
-            Text::Files => "Files",
-            Text::Calculator => "Calculator",
-            Text::CouldNotStart => "The app could not be started.",
-            Text::AboutHeading => "About {name}",
-            Text::Version => "Version",
-            Text::AboutBody => {
-                "An early development build. It runs in a window on a desktop and is not ready for a phone."
-            }
-            Text::Close => "Close",
-            Text::Home => "Home",
-            Text::OpenApps => "Open apps",
-            Text::NoOpenApps => "No apps are open",
-            Text::TryTyping => "Try typing here",
-            Text::Wifi => "Wi-Fi",
-            Text::MobileNetwork => "Mobile",
-            Text::WiredNetwork => "Wired",
-            Text::OtherNetwork => "Connected",
-            Text::NoNetwork => "No network",
-            Text::NoInternet => "No internet",
-        },
-        Locale::He => match text {
-            Text::EnterPin => "יש להזין את הקוד",
-            Text::ChoosePin => "יש לבחור קוד בן 6 ספרות לפחות",
-            Text::ConfirmPin => "יש להזין שוב את הקוד החדש",
-            Text::PinsDiffer => "שני הקודים היו שונים. יש להתחיל מחדש.",
-            Text::PinTooShort => "קוד צריך לכלול 6 ספרות לפחות",
-            Text::WrongPin => "קוד שגוי",
-            Text::TryAgainIn => "אפשר לנסות שוב בעוד {time}",
-            Text::Checking => "בבדיקה…",
-            Text::PinDamaged => "לא ניתן לקרוא את הקוד השמור. המכשיר נשאר נעול.",
-            Text::TryAgain => "משהו השתבש. יש לנסות שוב.",
-            Text::Confirm => "אישור",
-            Text::Delete => "מחיקה",
-            Text::DesktopLockNote => "גרסת פיתוח. במחשב שולחני הנעילה היא להדגמה בלבד.",
-            Text::Apps => "יישומים",
-            Text::Lock => "נעילה",
-            Text::About => "אודות",
-            Text::Terminal => "מסוף",
-            Text::Files => "קבצים",
-            Text::Calculator => "מחשבון",
-            Text::CouldNotStart => "לא ניתן היה להפעיל את היישום.",
-            Text::AboutHeading => "אודות {name}",
-            Text::Version => "גרסה",
-            Text::AboutBody => {
-                "גרסת פיתוח מוקדמת. היא פועלת בחלון על מחשב שולחני ואינה מוכנה לטלפון."
-            }
-            Text::Close => "סגירה",
-            Text::Home => "בית",
-            Text::OpenApps => "יישומים פתוחים",
-            Text::NoOpenApps => "אין יישומים פתוחים",
-            Text::TryTyping => "אפשר לנסות להקליד כאן",
-            Text::Wifi => "רשת Wi-Fi",
-            Text::MobileNetwork => "סלולרי",
-            Text::WiredNetwork => "קווי",
-            Text::OtherNetwork => "מחובר",
-            Text::NoNetwork => "אין רשת",
-            Text::NoInternet => "אין אינטרנט",
-        },
+    /// The id of this text's message in the Fluent files.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::EnterPin => "enter-pin",
+            Self::ChoosePin => "choose-pin",
+            Self::ConfirmPin => "confirm-pin",
+            Self::PinsDiffer => "pins-differ",
+            Self::PinTooShort => "pin-too-short",
+            Self::WrongPin => "wrong-pin",
+            Self::TryAgainIn => "try-again-in",
+            Self::Checking => "checking",
+            Self::PinDamaged => "pin-damaged",
+            Self::TryAgain => "try-again",
+            Self::Confirm => "confirm",
+            Self::Delete => "delete",
+            Self::DesktopLockNote => "desktop-lock-note",
+            Self::Apps => "apps",
+            Self::Lock => "lock",
+            Self::About => "about",
+            Self::Terminal => "terminal",
+            Self::Files => "files",
+            Self::Calculator => "calculator",
+            Self::CouldNotStart => "could-not-start",
+            Self::AboutHeading => "about-heading",
+            Self::Version => "version",
+            Self::AboutBody => "about-body",
+            Self::Close => "close",
+            Self::Home => "home",
+            Self::OpenApps => "open-apps",
+            Self::NoOpenApps => "no-open-apps",
+            Self::TryTyping => "try-typing",
+            Self::Wifi => "wifi",
+            Self::MobileNetwork => "mobile-network",
+            Self::WiredNetwork => "wired-network",
+            Self::OtherNetwork => "other-network",
+            Self::NoNetwork => "no-network",
+            Self::NoInternet => "no-internet",
+        }
     }
 }
 
-/// The text with `{name}` replaced by a name.
+/// The Fluent source for a locale.
+const fn source(locale: Locale) -> &'static str {
+    match locale {
+        Locale::En => ENGLISH,
+        Locale::He => HEBREW,
+    }
+}
+
+/// A locale's messages, read once.
+///
+/// A file that does not parse fully still gives the messages that did, so
+/// a broken translation shows what it can instead of stopping the system.
+/// The tests below refuse such a file, so it cannot be merged.
+fn bundle(locale: Locale) -> FluentBundle<FluentResource> {
+    let resource = FluentResource::try_new(source(locale).to_owned())
+        .unwrap_or_else(|(resource, _errors)| resource);
+    let language = locale
+        .tag()
+        .parse()
+        .unwrap_or_else(|_| unic_langid::LanguageIdentifier::default());
+    let mut bundle = FluentBundle::new_concurrent(vec![language]);
+    // Values are wrapped in FSI and PDI, so a name or number inside a
+    // sentence cannot reorder the words around it. This is Fluent's default
+    // and is set here so that it cannot change by accident.
+    bundle.set_use_isolating(true);
+    // Both files are ours and checked by the tests, so a clash cannot
+    // happen; if it did, the first message would stay.
+    let _ = bundle.add_resource(resource);
+    bundle
+}
+
+/// Every locale's messages, read on first use.
+static BUNDLES: LazyLock<[FluentBundle<FluentResource>; 2]> =
+    LazyLock::new(|| Locale::ALL.map(bundle));
+
+/// The messages for a locale.
+fn bundle_for(locale: Locale) -> &'static FluentBundle<FluentResource> {
+    match locale {
+        Locale::En => &BUNDLES[0],
+        Locale::He => &BUNDLES[1],
+    }
+}
+
+/// Formats a message with the given values. A missing message gives its
+/// id, so a gap shows on screen instead of an empty label.
+fn format(locale: Locale, text: Text, args: Option<&FluentArgs<'_>>) -> String {
+    let bundle = bundle_for(locale);
+    let Some(pattern) = bundle.get_message(text.id()).and_then(|m| m.value()) else {
+        return text.id().to_owned();
+    };
+    let mut errors = Vec::new();
+    bundle
+        .format_pattern(pattern, args, &mut errors)
+        .into_owned()
+}
+
+/// Every text without values, in every locale, formatted once.
+static PLAIN: LazyLock<[Vec<String>; 2]> = LazyLock::new(|| {
+    Locale::ALL.map(|locale| {
+        Text::ALL
+            .iter()
+            .map(|&text| format(locale, text, None))
+            .collect()
+    })
+});
+
+/// The text in the given language.
+///
+/// A text that takes values, such as [`Text::AboutHeading`], comes back with
+/// each value shown as `{$name}`; use [`tr_name`] or [`try_again_in`] for
+/// those.
+#[must_use]
+pub fn tr(locale: Locale, text: Text) -> &'static str {
+    let column = match locale {
+        Locale::En => 0,
+        Locale::He => 1,
+    };
+    let row = Text::ALL
+        .iter()
+        .position(|&t| t == text)
+        .unwrap_or_default();
+    PLAIN[column].get(row).map_or("", String::as_str)
+}
+
+/// The text with `$name` replaced by a name.
 ///
 /// The name is isolated, so a Latin name inside a Hebrew sentence does not
 /// reorder the words around it.
 #[must_use]
 pub fn tr_name(locale: Locale, text: Text, name: &str) -> String {
-    tr(locale, text).replace("{name}", &crate::isolate_unknown(name))
+    let mut args = FluentArgs::new();
+    args.set("name", name);
+    format(locale, text, Some(&args))
 }
 
 /// A wait as minutes and seconds, such as `1:05`, inside a sentence.
@@ -221,7 +276,9 @@ pub fn tr_name(locale: Locale, text: Text, name: &str) -> String {
 #[must_use]
 pub fn try_again_in(locale: Locale, seconds: u64) -> String {
     let time = format!("{}:{:02}", seconds / 60, seconds % 60);
-    tr(locale, Text::TryAgainIn).replace("{time}", &crate::isolate_ltr(&time))
+    let mut args = FluentArgs::new();
+    args.set("time", crate::isolate_ltr(&time));
+    format(locale, Text::TryAgainIn, Some(&args))
 }
 
 /// A language's own name, for the language switch.
@@ -304,6 +361,10 @@ pub fn date(locale: Locale, weekday: u8, day: u8, month: u8) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use fluent_syntax::ast;
+
     use super::*;
 
     fn has_hebrew(text: &str) -> bool {
@@ -327,13 +388,131 @@ mod tests {
         }
     }
 
-    #[test]
-    fn placeholders_match_between_languages() {
-        for text in Text::ALL {
-            let en = tr(Locale::En, text).contains("{name}");
-            let he = tr(Locale::He, text).contains("{name}");
-            assert_eq!(en, he, "{text:?}");
+    /// The variables a pattern uses, such as `name`.
+    fn variables(pattern: &ast::Pattern<&str>, out: &mut BTreeSet<String>) {
+        for element in &pattern.elements {
+            if let ast::PatternElement::Placeable { expression } = element {
+                expression_variables(expression, out);
+            }
         }
+    }
+
+    fn expression_variables(expression: &ast::Expression<&str>, out: &mut BTreeSet<String>) {
+        match expression {
+            ast::Expression::Inline(inline) => inline_variables(inline, out),
+            ast::Expression::Select { selector, variants } => {
+                inline_variables(selector, out);
+                for variant in variants {
+                    variables(&variant.value, out);
+                }
+            }
+        }
+    }
+
+    fn inline_variables(inline: &ast::InlineExpression<&str>, out: &mut BTreeSet<String>) {
+        match inline {
+            ast::InlineExpression::VariableReference { id } => {
+                out.insert(id.name.to_owned());
+            }
+            ast::InlineExpression::Placeable { expression } => {
+                expression_variables(expression, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// Each message id in a file, with the variables it uses.
+    fn messages(source: &str) -> BTreeMap<String, BTreeSet<String>> {
+        let resource = fluent_syntax::parser::parse(source)
+            .unwrap_or_else(|(_, errors)| panic!("does not parse: {errors:?}"));
+        resource
+            .body
+            .iter()
+            .filter_map(|entry| match entry {
+                ast::Entry::Message(message) => {
+                    let mut used = BTreeSet::new();
+                    if let Some(value) = &message.value {
+                        variables(value, &mut used);
+                    }
+                    for attribute in &message.attributes {
+                        variables(&attribute.value, &mut used);
+                    }
+                    Some((message.id.name.to_owned(), used))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_file_parses_without_errors() {
+        // A choice with no default variant (`*[other]`) is a parse error
+        // in Fluent, so this also checks that every choice has one.
+        for locale in Locale::ALL {
+            let source = source(locale);
+            if let Err((_, errors)) = fluent_syntax::parser::parse(source) {
+                panic!("{locale:?}: {errors:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn both_languages_have_the_same_messages_and_variables() {
+        assert_eq!(messages(ENGLISH), messages(HEBREW));
+    }
+
+    #[test]
+    fn every_text_has_a_message_and_every_message_a_text() {
+        let ids: BTreeSet<String> = Text::ALL.iter().map(|t| t.id().to_owned()).collect();
+        assert_eq!(ids.len(), Text::ALL.len(), "two texts share an id");
+        let in_file: BTreeSet<String> = messages(ENGLISH).into_keys().collect();
+        assert_eq!(ids, in_file);
+    }
+
+    #[test]
+    fn formatting_with_the_right_values_has_no_errors() {
+        for locale in Locale::ALL {
+            let bundle = bundle_for(locale);
+            for text in Text::ALL {
+                let pattern = bundle
+                    .get_message(text.id())
+                    .and_then(|m| m.value())
+                    .unwrap_or_else(|| panic!("{text:?} has no value"));
+                let mut args = FluentArgs::new();
+                args.set("name", "Name");
+                args.set("time", "1:05");
+                let mut errors = Vec::new();
+                let _ = bundle.format_pattern(pattern, Some(&args), &mut errors);
+                assert!(errors.is_empty(), "{text:?} in {locale:?}: {errors:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hebrew_plurals_have_one_and_two() {
+        // No interface text counts anything yet; this checks that the
+        // plural rules Fluent uses give Hebrew its own forms for 1 and 2.
+        let source = "count = { $n ->\n    [one] one\n    [two] two\n   *[other] other\n}\n";
+        let resource = FluentResource::try_new(source.to_owned()).expect("parses");
+        let mut bundle = FluentBundle::new_concurrent(vec!["he".parse().expect("tag")]);
+        bundle.set_use_isolating(false);
+        bundle.add_resource(resource).expect("adds");
+        let pattern = bundle
+            .get_message("count")
+            .and_then(|m| m.value())
+            .expect("message");
+        let say = |n: u32| {
+            let mut args = FluentArgs::new();
+            args.set("n", n);
+            let mut errors = Vec::new();
+            bundle
+                .format_pattern(pattern, Some(&args), &mut errors)
+                .into_owned()
+        };
+        assert_eq!(say(1), "one");
+        assert_eq!(say(2), "two");
+        assert_eq!(say(3), "other");
+        assert_eq!(say(20), "other");
     }
 
     #[test]
@@ -358,7 +537,7 @@ mod tests {
     fn waits_are_minutes_and_seconds_isolated() {
         assert_eq!(
             try_again_in(Locale::En, 65),
-            "Try again in \u{2066}1:05\u{2069}"
+            "Try again in \u{2068}\u{2066}1:05\u{2069}\u{2069}"
         );
         assert!(try_again_in(Locale::He, 3600).contains("\u{2066}60:00\u{2069}"));
     }

@@ -1,7 +1,7 @@
 # 0013. Translation files in Fluent
 
-- Status: Proposed
-- Date: 2026-12-16
+- Status: Accepted
+- Date: 2026-12-16, accepted 2026-12-30
 
 ## Context
 
@@ -54,8 +54,8 @@ Message ids are short, stable, kebab-case names (`enter-pin`,
 `about-heading`) that do not change when the English wording does.
 
 **The files are still compiled in.** `crates/i18n` reads them with
-`include_str!` at build time, so the running system reads nothing from disk
-and a broken translation fails the build, not the phone. Loading
+`include_str!` at build time, so the running system reads nothing from disk,
+and a broken translation fails the tests in CI, not the phone. Loading
 translations from disk at run time, for example for language packs or for
 apps outside this repository, is a separate decision for later.
 
@@ -103,8 +103,10 @@ hand-written `replace("{name}", …)` calls.
 - Found while testing: `intl_pluralrules` 7.0.2 still puts 20 and 100 in
   Hebrew's old "many" category, which newer CLDR data no longer has for
   Hebrew. The required default variant is what keeps this harmless.
-- Not tested: moving the real strings over, `cargo deny` with the new
-  crates, and build time and binary size.
+- Done on 2026-12-30: the strings moved to the two `.ftl` files, with the
+  tests listed above; `cargo deny`, `cargo xtask check` and
+  `cargo xtask e2e` pass.
+- Not measured: build time and binary size.
 - Not verified: translation tools. Weblate's documentation lists Fluent as
   supported since Weblate 4.8, but without plural support, so translators
   there would edit a plural choice as raw text. Pontoon, Mozilla's tool
@@ -122,6 +124,5 @@ hand-written `replace("{name}", …)` calls.
   are not the English text.
 - Harder: Fluent is less widely known than gettext, and plural choices in
   a web tool may need hand editing (see above).
-- Next, once this is accepted: move the strings in `messages.rs` into the
-  two `.ftl` files, switch `tr`, `tr_name` and `try_again_in` to Fluent,
-  and add the tests listed above. That is one pull request.
+- The strings were moved into the two `.ftl` files on 2026-12-30, in the
+  same pull request that accepted this record.
