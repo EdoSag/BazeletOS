@@ -265,8 +265,11 @@ pub fn tr(locale: Locale, text: Text) -> &'static str {
 /// reorder the words around it.
 #[must_use]
 pub fn tr_name(locale: Locale, text: Text, name: &str) -> String {
+    // Fluent wraps the value in FSI and PDI. The name's own isolate
+    // controls are dropped first, or a stray PDI in it could end that
+    // isolate early.
     let mut args = FluentArgs::new();
-    args.set("name", name);
+    args.set("name", crate::without_isolate_controls(name));
     format(locale, text, Some(&args))
 }
 
@@ -519,6 +522,17 @@ mod tests {
     fn a_name_is_isolated_inside_a_sentence() {
         let heading = tr_name(Locale::He, Text::AboutHeading, "Name");
         assert_eq!(heading, "אודות \u{2068}Name\u{2069}");
+    }
+
+    #[test]
+    fn a_name_cannot_close_its_isolate_early() {
+        // A contact name that tries to break out with its own controls.
+        let heading = tr_name(
+            Locale::He,
+            Text::AboutHeading,
+            "a\u{2069}\u{2067}b\u{2066}c\u{2068}",
+        );
+        assert_eq!(heading, "אודות \u{2068}abc\u{2069}");
     }
 
     #[test]
