@@ -106,6 +106,14 @@ fn is_isolate_control(c: char) -> bool {
     matches!(c, LRI | RLI | FSI | PDI)
 }
 
+/// `text` without any isolate controls of its own.
+///
+/// Left in, an unmatched one could end the isolate around the text early
+/// and let the text reorder its surroundings.
+pub(crate) fn without_isolate_controls(text: &str) -> String {
+    text.chars().filter(|c| !is_isolate_control(*c)).collect()
+}
+
 fn wrap(opener: char, text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2 * opener.len_utf8());
     out.push(opener);

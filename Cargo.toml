@@ -20,7 +20,7 @@ control = { path = "crates/control" }
 i18n = { path = "crates/i18n" }
 services = { path = "crates/services" }
 ui = { path = "crates/ui" }
-zbus = "6.6.0"
+zbus = "6.11.1"
 
 # A Hebrew line with a number in it overflowed its container: issue #13 and
 # vendor/cosmic-text/BAZELETOS.md.
